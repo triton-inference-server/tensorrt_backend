@@ -71,20 +71,27 @@ ParseTensorGroup(
   return nullptr;
 }
 
+// structured_ranking reads TYPE_FP32, TYPE_INT32, and TYPE_INT64 features and
+// returns one TYPE_FP32 score matrix.
 TRITONSERVER_Error*
-RequireNumericTensors(
-    const std::vector<NamedTensor>& tensors, const char* group)
+RequireRankingTensors(
+    const std::vector<NamedTensor>& inputs,
+    const std::vector<NamedTensor>& outputs)
 {
-  for (const NamedTensor& tensor : tensors) {
-    trtmc::DType dtype = trtmc::DType::kFloat32;
-    if (!NumericType(tensor.datatype, &dtype)) {
+  for (const NamedTensor& input : inputs) {
+    uint32_t type = 0;
+    if (!RankingFeatureType(input.datatype, &type)) {
       return TRITONSERVER_ErrorNew(
           TRITONSERVER_ERROR_INVALID_ARG,
-          (std::string("model_connect ") + group + " '" + tensor.name +
-           "' must be TYPE_FP32, TYPE_FP16, TYPE_BF16, TYPE_INT8, "
-           "TYPE_INT32, or TYPE_INT64")
+          (std::string("model_connect input '") + input.name +
+           "' must be TYPE_FP32, TYPE_INT32, or TYPE_INT64")
               .c_str());
     }
+  }
+  if (outputs.size() != 1 || outputs[0].datatype != TRITONSERVER_TYPE_FP32) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_INVALID_ARG,
+        "model_connect structured_ranking requires one TYPE_FP32 output");
   }
   return nullptr;
 }
@@ -95,12 +102,11 @@ ReadBundleTask(const std::string& path, std::string* task, std::string* family)
   const trtmc_core_api_v1* trtmc = nullptr;
   RETURN_IF_ERROR(GetTrtmcApi(&trtmc));
 
-  trtmc_error* error = nullptr;
   trtmc_bundle* bundle = nullptr;
   const trtmc_string_view bundle_path{path.data(), path.size()};
-  RETURN_IF_TRTMC_ERROR(
-      trtmc, error, trtmc->bundle_open(bundle_path, &bundle, &error));
+  RETURN_IF_TRTMC_ERROR(trtmc, trtmc->bundle_open, bundle_path, &bundle);
   trtmc_bundle_info_v1 bundle_info{};
+  trtmc_error* error = nullptr;
   const trtmc_status status = trtmc->bundle_info(bundle, &bundle_info, &error);
   TRITONSERVER_Error* info_error = TrtmcStatusError(trtmc, status, error);
   if (info_error == nullptr) {
@@ -161,11 +167,10 @@ ModelState::ValidateTensors()
 {
   RETURN_IF_ERROR(ParseTensorGroup(ModelConfig(), "input", &inputs_));
   RETURN_IF_ERROR(ParseTensorGroup(ModelConfig(), "output", &outputs_));
-  if (TaskKindFor(bundle_task_) != TaskKind::kStructuredRanking) {
-    return nullptr;
+  if (TaskKindFor(bundle_task_) == TaskKind::kStructuredRanking) {
+    return RequireRankingTensors(inputs_, outputs_);
   }
-  RETURN_IF_ERROR(RequireNumericTensors(inputs_, "input"));
-  return RequireNumericTensors(outputs_, "output");
+  return nullptr;
 }
 
 TRITONSERVER_Error*

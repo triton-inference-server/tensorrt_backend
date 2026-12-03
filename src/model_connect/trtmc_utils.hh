@@ -26,10 +26,10 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include "triton/core/tritonbackend.h"
-#include "trtmc/structured_ranking.h"
 #include "trtmc/trtmc.h"
 
 #define TRTMC_API_VERSION_MAJOR 1
@@ -37,12 +37,14 @@
 #define TRTMC_API_STR_(value) #value
 #define TRTMC_API_STR(value) TRTMC_API_STR_(value)
 
-#define RETURN_IF_TRTMC_ERROR(TRTMC, ERROR, ...)                      \
+#define RETURN_IF_TRTMC_ERROR(TRTMC, FN, ...)                         \
   do {                                                                \
-    trtmc_status trtmc_macro_status = (__VA_ARGS__);                  \
+    trtmc_error* trtmc_macro_error = nullptr;                         \
+    const trtmc_status trtmc_macro_status =                           \
+        (FN)(__VA_ARGS__, &trtmc_macro_error);                        \
     RETURN_IF_ERROR(                                                  \
         ::triton::backend::tensorrt::model_connect::TrtmcStatusError( \
-            (TRTMC), trtmc_macro_status, (ERROR)));                   \
+            (TRTMC), trtmc_macro_status, trtmc_macro_error));         \
   } while (false)
 
 namespace triton::backend::tensorrt::model_connect {
@@ -116,7 +118,7 @@ enum class TaskKind {
 inline TaskKind
 TaskKindFor(const std::string& task)
 {
-  if (task == trtmc::IStructuredRanking::kTask) {
+  if (task == TRTMC_TASK_STRUCTURED_RANKING) {
     return TaskKind::kStructuredRanking;
   } else if (task == "text_generation") {
     return TaskKind::kTextGeneration;
@@ -127,57 +129,19 @@ TaskKindFor(const std::string& task)
   }
 }
 
-// TensorRT kFLOAT, kHALF, kBF16, kINT8, kINT32, and kINT64. kBOOL, kUINT8,
-// kFP8, kINT4, kFP4, and kE8M0 have no trtmc::DType.
+// The structured_ranking feature types: TYPE_FP32, TYPE_INT32, and TYPE_INT64.
 inline bool
-NumericType(TRITONSERVER_DataType triton_type, trtmc::DType* dtype)
+RankingFeatureType(TRITONSERVER_DataType triton_type, uint32_t* type)
 {
   switch (triton_type) {
     case TRITONSERVER_TYPE_FP32:
-      *dtype = trtmc::DType::kFloat32;
-      break;
-    case TRITONSERVER_TYPE_FP16:
-      *dtype = trtmc::DType::kFloat16;
-      break;
-    case TRITONSERVER_TYPE_BF16:
-      *dtype = trtmc::DType::kBFloat16;
-      break;
-    case TRITONSERVER_TYPE_INT8:
-      *dtype = trtmc::DType::kInt8;
-      break;
+      *type = TRTMC_RANKING_FLOAT32;
+      return true;
     case TRITONSERVER_TYPE_INT32:
-      *dtype = trtmc::DType::kInt32;
-      break;
+      *type = TRTMC_RANKING_INT32;
+      return true;
     case TRITONSERVER_TYPE_INT64:
-      *dtype = trtmc::DType::kInt64;
-      break;
-    default:
-      return false;
-  }
-  return trtmc::dtype_size(*dtype) != 0;
-}
-
-inline bool
-TritonType(trtmc::DType dtype, TRITONSERVER_DataType* triton_type)
-{
-  switch (dtype) {
-    case trtmc::DType::kFloat32:
-      *triton_type = TRITONSERVER_TYPE_FP32;
-      return true;
-    case trtmc::DType::kFloat16:
-      *triton_type = TRITONSERVER_TYPE_FP16;
-      return true;
-    case trtmc::DType::kBFloat16:
-      *triton_type = TRITONSERVER_TYPE_BF16;
-      return true;
-    case trtmc::DType::kInt8:
-      *triton_type = TRITONSERVER_TYPE_INT8;
-      return true;
-    case trtmc::DType::kInt32:
-      *triton_type = TRITONSERVER_TYPE_INT32;
-      return true;
-    case trtmc::DType::kInt64:
-      *triton_type = TRITONSERVER_TYPE_INT64;
+      *type = TRTMC_RANKING_INT64;
       return true;
     default:
       return false;
