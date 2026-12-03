@@ -66,17 +66,25 @@ ParseTensorGroup(
     RETURN_IF_ERROR(
         tensor.MemberAsString("name", &tensor_name, &tensor_name_len));
     parsed.name.assign(tensor_name, tensor_name_len);
+
+    common::TritonJson::Value reshape;
+    if (tensor.Find("reshape", &reshape)) {
+      RETURN_IF_ERROR(backend::ParseShape(reshape, "shape", &parsed.shape));
+    } else {
+      RETURN_IF_ERROR(backend::ParseShape(tensor, "dims", &parsed.shape));
+    }
     tensors->push_back(std::move(parsed));
   }
   return nullptr;
 }
 
 // structured_ranking reads TYPE_FP32, TYPE_INT32, and TYPE_INT64 features and
-// returns one TYPE_FP32 score matrix.
+// returns one TYPE_FP32 score matrix, [rows, candidates]. With batching, the
+// batch dimension is the rows.
 TRITONSERVER_Error*
 RequireRankingTensors(
     const std::vector<NamedTensor>& inputs,
-    const std::vector<NamedTensor>& outputs)
+    const std::vector<NamedTensor>& outputs, const int max_batch_size)
 {
   for (const NamedTensor& input : inputs) {
     uint32_t type = 0;
@@ -92,6 +100,15 @@ RequireRankingTensors(
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INVALID_ARG,
         "model_connect structured_ranking requires one TYPE_FP32 output");
+  }
+  if (outputs[0].shape.size() + (max_batch_size > 0 ? 1 : 0) != 2) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_INVALID_ARG,
+        (std::string("model_connect structured_ranking output '") +
+         outputs[0].name +
+         "' must be [rows, candidates]: two dims, or one dim when "
+         "max_batch_size is greater than 0")
+            .c_str());
   }
   return nullptr;
 }
@@ -168,7 +185,7 @@ ModelState::ValidateTensors()
   RETURN_IF_ERROR(ParseTensorGroup(ModelConfig(), "input", &inputs_));
   RETURN_IF_ERROR(ParseTensorGroup(ModelConfig(), "output", &outputs_));
   if (TaskKindFor(bundle_task_) == TaskKind::kStructuredRanking) {
-    return RequireRankingTensors(inputs_, outputs_);
+    return RequireRankingTensors(inputs_, outputs_, MaxBatchSize());
   }
   return nullptr;
 }
