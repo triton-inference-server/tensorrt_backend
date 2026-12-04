@@ -44,6 +44,23 @@ set(TRITON_REPO_ORGANIZATION "https://github.com/triton-inference-server" CACHE 
 set(TRITON_BACKEND_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/backend repo.")
 set(TRITON_CORE_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/core repo.")
 set(TRITON_COMMON_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/common repo.")
+set(TRT_MODEL_CONNECT_REPO_TAG "main" CACHE STRING "TensorRT Model Connect tag or branch to build the SDK from")
+set(TRT_MODEL_CONNECT_REPO "https://github.com/NVIDIA/TensorRT-Model-Connect.git" CACHE STRING "TensorRT Model Connect repository to build the SDK from")
+# The model families that implement structured_ranking, text_continuation, or
+# text_generation, the tasks the backend serves.
+set(TRT_MODEL_CONNECT_FAMILIES
+  apertus bailing_hybrid biogpt bloom codegen cohere2_moe cosmos3_edge
+  deepseek_ocr deepseek_v2 elf_flow ernie4_5_moe falcon flint gemma glm glm4
+  gpt2 gpt_bigcode gpt_neo gpt_neox gpt_oss granite granitemoe hstu hunyuan
+  internlm internvl k2_horizon k2_horizon_uno kimi_linear kolibri1 laguna
+  lance lfm2 lfm2_moe lfm3 llama llava locateanything m2m_100 mamba marian
+  mellum minicpmv4_6 minimax_m2 mistral mixtral molmo2 mpt mt5 muse_glimmer
+  nemotron nemotron_bolt nemotron_h nemotron_labs_diffusion nemotron_omni
+  olmo olmo2 olmo3 openai_gpt opt pegasus phi phi4_multimodal phi_moe qwen
+  qwen2_5_omni qwen3_5 qwen3_5_moe qwen3_8 qwen3_8_flash_next qwen3_omni
+  qwen3_vl_moe qwen_moe qwen_vl rwkv smollm3 stablelm starcoder2 t5 t5gemma2
+  xglm
+  CACHE STRING "TensorRT Model Connect model families to build and install with the backend")
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -255,24 +272,75 @@ if(TRITON_ENABLE_TENSORRT_MULTI_DEVICE)
   target_link_libraries(triton-tensorrt-backend PRIVATE ${NCCL_LIBRARY})
 endif()
 
-# TensorRT Model Connect is part of every build. platform "model_connect" loads
-# a bundle and runs its header task: text_continuation and structured_ranking
-# through libtrtmc_c.so, or text_generation through libtrtmc_runtime.so. The
-# SDK is expected to already be installed, the same way libnvinfer is.
-# trtmc/ranking.h sits beside trtmc/trtmc.h in an SDK new enough for
-# structured_ranking.
-find_path(TRTMC_INCLUDE_DIR NAMES trtmc/ranking.h)
-find_path(TRTMC_RUNTIME_INCLUDE_DIR NAMES trtmc/runtime/family_loader.h)
-find_library(TRTMC_C_LIBRARY NAMES trtmc_c)
-find_library(TRTMC_RUNTIME_LIBRARY NAMES trtmc_runtime)
-if(NOT TRTMC_INCLUDE_DIR OR
-   NOT TRTMC_RUNTIME_INCLUDE_DIR OR
-   NOT TRTMC_C_LIBRARY OR
-   NOT TRTMC_RUNTIME_LIBRARY)
-  message(FATAL_ERROR
-    "TensorRT Model Connect SDK not found (trtmc/ranking.h, "
-    "trtmc/runtime/family_loader.h, libtrtmc_c.so, and libtrtmc_runtime.so).")
-endif()
+# The SDK's core libraries and TRT_MODEL_CONNECT_FAMILIES are built from
+# TRT_MODEL_CONNECT_REPO_TAG and installed beside the backend library. The SDK
+# loads model families from the directory of libtrtmc_runtime.so.
+include(ExternalProject)
+
+ExternalProject_Add(
+  nlohmann-json
+  GIT_REPOSITORY https://github.com/nlohmann/json.git
+  GIT_TAG v3.11.3
+  GIT_SHALLOW ON
+  CMAKE_ARGS
+    -DCMAKE_INSTALL_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/nlohmann-json
+    -DJSON_BuildTests=OFF
+)
+
+# SOURCE_SUBDIR has no CMakeLists.txt, so FetchContent_MakeAvailable only
+# downloads the SDK; it is built as its own project below.
+FetchContent_Declare(
+  trtmc-sdk
+  GIT_REPOSITORY ${TRT_MODEL_CONNECT_REPO}
+  GIT_TAG ${TRT_MODEL_CONNECT_REPO_TAG}
+  GIT_SHALLOW ON
+  SOURCE_SUBDIR do-not-add
+)
+FetchContent_MakeAvailable(trtmc-sdk)
+
+set(TRTMC_SDK_DIR ${CMAKE_CURRENT_BINARY_DIR}/trtmc-sdk)
+set(TRTMC_C_LIBRARY ${TRTMC_SDK_DIR}/lib/libtrtmc_c.so)
+set(TRTMC_RUNTIME_LIBRARY ${TRTMC_SDK_DIR}/lib/libtrtmc_runtime.so)
+# The SDK builds against the same TensorRT headers and library as the backend.
+find_path(NVINFER_INCLUDE_DIR
+  NAMES NvInferRuntime.h
+  HINTS ${TRITON_TENSORRT_INCLUDE_PATHS}
+  REQUIRED
+)
+ExternalProject_Add(
+  trtmc-sdk-build
+  SOURCE_DIR ${trtmc-sdk_SOURCE_DIR}
+  BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/trtmc-sdk-build
+  INSTALL_DIR ${TRTMC_SDK_DIR}
+  CMAKE_ARGS
+    -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+    -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+    -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+    -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
+    -DCMAKE_INSTALL_LIBDIR=lib
+    -DCMAKE_PREFIX_PATH=${CMAKE_CURRENT_BINARY_DIR}/nlohmann-json
+    -DTRTMC_TRT_INCLUDE_DIR=${NVINFER_INCLUDE_DIR}
+    -DTRTMC_TRT_LIBRARY=${NVINFER_LIBRARY}
+    -DTRTMC_BUILD_SERVER=OFF
+    -DTRTMC_BUILD_TESTS=OFF
+    -DTRTMC_BUILD_EXAMPLES=OFF
+    -DTRTMC_ENABLE_BYOK=OFF
+  # CMAKE_ARGS would split the list at its semicolons.
+  CMAKE_CACHE_ARGS
+    -DTRTMC_BUILD_FAMILIES:STRING=${TRT_MODEL_CONNECT_FAMILIES}
+  BUILD_BYPRODUCTS ${TRTMC_C_LIBRARY} ${TRTMC_RUNTIME_LIBRARY}
+  DEPENDS nlohmann-json
+)
+add_dependencies(triton-tensorrt-backend trtmc-sdk-build)
+
+set(TRTMC_INCLUDE_DIR ${trtmc-sdk_SOURCE_DIR}/core/api/include)
+set(TRTMC_RUNTIME_INCLUDE_DIR ${trtmc-sdk_SOURCE_DIR}/core/runtime/include)
+
+install(
+  DIRECTORY ${TRTMC_SDK_DIR}/lib/
+  DESTINATION ${TRITON_TENSORRT_BACKEND_INSTALLDIR}
+  FILES_MATCHING PATTERN "libtrtmc_*.so*"
+)
 message(STATUS "TensorRT Model Connect: ${TRTMC_C_LIBRARY}")
 target_include_directories(triton-tensorrt-backend BEFORE PRIVATE
   ${TRTMC_RUNTIME_INCLUDE_DIR}
