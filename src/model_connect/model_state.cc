@@ -129,30 +129,6 @@ RequireRankingTensors(
   return nullptr;
 }
 
-// Every input and output is a numeric type.
-TRITONSERVER_Error*
-RequireNumericTensors(
-    const std::vector<NamedTensor>& inputs,
-    const std::vector<NamedTensor>& outputs)
-{
-  const std::pair<const char*, const std::vector<NamedTensor>*> groups[] = {
-      {"input", &inputs}, {"output", &outputs}};
-  for (const auto& [group, tensors] : groups) {
-    for (const NamedTensor& tensor : *tensors) {
-      trtmc::DType dtype = trtmc::DType::kFloat32;
-      if (!NumericType(tensor.datatype, &dtype)) {
-        return TRITONSERVER_ErrorNew(
-            TRITONSERVER_ERROR_INVALID_ARG,
-            (std::string("model_connect ") + group + " '" + tensor.name +
-             "' must be TYPE_FP32, TYPE_FP16, TYPE_BF16, TYPE_INT8, "
-             "TYPE_INT32, or TYPE_INT64")
-                .c_str());
-      }
-    }
-  }
-  return nullptr;
-}
-
 // Every input and output holds TYPE_STRING text or TYPE_INT32 token ids. An
 // input holds token ids only where input_token_ids is set.
 TRITONSERVER_Error*
@@ -262,7 +238,7 @@ ModelState::ValidateTensors()
             "model_connect ranking model with max_batch_size greater than 0 "
             "requires an input");
       }
-      RETURN_IF_ERROR(RequireNumericTensors(inputs_, outputs_));
+      RETURN_IF_ERROR(RequireRankingTensors(inputs_, outputs_, MaxBatchSize()));
       break;
     case TaskKind::kTextGeneration:
     case TaskKind::kTextContinuation: {

@@ -86,17 +86,15 @@ RunContinuationBatch(
   const trtmc_batch_text_continuation_request_v1 request{
       items.data(), items.size()};
   trtmc_result* raw = nullptr;
-  trtmc_error* error = nullptr;
-  trtmc_status status = batch->run_batch(model, &request, &raw, &error);
+  RETURN_IF_TRTMC_ERROR(trtmc, batch->run_batch, model, &request, &raw);
   keep->reset(raw, [trtmc](void* result) {
     if (trtmc != nullptr && result != nullptr) {
       trtmc->result_release(static_cast<trtmc_result*>(result));
     }
   });
-  RETURN_IF_ERROR(TrtmcStatusError(trtmc, status, error));
 
   uint64_t count = 0;
-  RETURN_IF_TRTMC_ERROR(trtmc, error, batch->result_count(raw, &count, &error));
+  RETURN_IF_TRTMC_ERROR(trtmc, batch->result_count, raw, &count);
   if (count != items.size()) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INTERNAL,
@@ -104,8 +102,7 @@ RunContinuationBatch(
   }
   views->assign(count, trtmc_text_result_view_v1{});
   for (uint64_t i = 0; i < count; ++i) {
-    RETURN_IF_TRTMC_ERROR(
-        trtmc, error, batch->result_item_view(raw, i, &(*views)[i], &error));
+    RETURN_IF_TRTMC_ERROR(trtmc, batch->result_item_view, raw, i, &(*views)[i]);
   }
   return nullptr;
 }
@@ -188,21 +185,17 @@ TextContinuationInstanceState::LoadModel()
   // tasks are supported.
   RETURN_IF_ERROR(GetTrtmcApi(&trtmc_));
 
-  trtmc_error* error = nullptr;
   const std::string& bundle_path = model_state_->BundlePath();
   const trtmc_string_view bundle{bundle_path.data(), bundle_path.size()};
-  RETURN_IF_TRTMC_ERROR(
-      trtmc_, error, trtmc_->model_load(bundle, nullptr, &model_, &error));
+  RETURN_IF_TRTMC_ERROR(trtmc_, trtmc_->model_load, bundle, nullptr, &model_);
 
   const trtmc_string_view task{
       TRTMC_TASK_BATCH_TEXT_CONTINUATION,
       sizeof(TRTMC_TASK_BATCH_TEXT_CONTINUATION) - 1};
   const trtmc_api_header* api = nullptr;
   RETURN_IF_TRTMC_ERROR(
-      trtmc_, error,
-      trtmc_->model_get_task_api(
-          model_, task, TRTMC_API_VERSION_MAJOR, TRTMC_API_VERSION_MINOR, &api,
-          &error));
+      trtmc_, trtmc_->model_get_task_api, model_, task, TRTMC_API_VERSION_MAJOR,
+      TRTMC_API_VERSION_MINOR, &api);
   if (api == nullptr || api->major != TRTMC_API_VERSION_MAJOR ||
       api->minor != TRTMC_API_VERSION_MINOR ||
       api->byte_size < sizeof(trtmc_batch_text_continuation_api_v1)) {

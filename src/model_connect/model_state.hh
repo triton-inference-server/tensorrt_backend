@@ -39,10 +39,10 @@ namespace triton::backend::tensorrt::model_connect {
 // One named tensor. The model configuration records the name, the data type,
 // and the shape the backend sees, without the batch dimension: the reshape
 // shape if one is set, otherwise dims. TYPE_STRING is stored as TYPE_BYTES. A
-// request copy records the request's shape and host bytes. A text result may
-// instead borrow external, which external_keep owns: for TYPE_BYTES that is the
-// string and external_size is its character count, and for a numeric type
-// external_size is the byte count.
+// request copy or a packed output records its own shape and host bytes. A task
+// result may instead borrow external, which external_keep owns: for TYPE_BYTES
+// that is the string and external_size is its character count, and for a
+// numeric type external_size is the byte count.
 struct NamedTensor {
   std::string name;
   TRITONSERVER_DataType datatype{TRITONSERVER_TYPE_INVALID};

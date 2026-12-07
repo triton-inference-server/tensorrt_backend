@@ -256,8 +256,8 @@ RankingInstanceState::ValidateInput(
 
 // Without batching, or with one request left, each request runs through
 // RunRequest. Otherwise a request whose inputs cannot be read stays out of the
-// batch. A score() failure fails every request in the batch. A copy or
-// response write failure fails only that request.
+// batch. A run failure fails every request in the batch. A copy or response
+// write failure fails only that request.
 TRITONSERVER_Error*
 RankingInstanceState::Execute(
     TRITONBACKEND_Request** requests, const uint32_t request_count,
@@ -274,7 +274,8 @@ RankingInstanceState::Execute(
         [this](
             std::vector<NamedTensor>& inputs,
             std::vector<NamedTensor>* outputs) {
-          return RunRankingTask(ranking_, inputs, outputs);
+          return RunRankingTask(
+              trtmc_, model_, ranking_, model_state_, inputs, outputs);
         });
   }
 
@@ -337,9 +338,12 @@ RankingInstanceState::Execute(
         std::string("failed to synchronize model_connect copy"));
   }
 
+  // The score matrix borrows the run result, which outputs holds until the
+  // responder has copied it.
   std::vector<NamedTensor> outputs;
   SET_TIMESTAMP(compute_start_ns_);
-  RETURN_IF_ERROR(RunRankingTask(ranking_, batch_inputs, &outputs));
+  RETURN_IF_ERROR(RunRankingTask(
+      trtmc_, model_, ranking_, model_state_, batch_inputs, &outputs));
   SET_TIMESTAMP(compute_end_ns_);
   for (const NamedTensor& output : outputs) {
     if (output.shape.empty() || output.shape[0] != total_batch_size) {
@@ -364,12 +368,14 @@ RankingInstanceState::Execute(
       model_state_->EnablePinnedOutput(), copy_stream, nullptr, false);
   for (const NamedTensor& output : outputs) {
     std::vector<int64_t> shape = output.shape;
+    const char* data =
+        output.external_keep
+            ? static_cast<const char*>(output.external)
+            : (output.bytes.empty()
+                   ? nullptr
+                   : reinterpret_cast<const char*>(output.bytes.data()));
     responder.ProcessTensor(
-        output.name, output.datatype, shape,
-        output.bytes.empty()
-            ? nullptr
-            : reinterpret_cast<const char*>(output.bytes.data()),
-        TRITONSERVER_MEMORY_CPU, 0);
+        output.name, output.datatype, shape, data, TRITONSERVER_MEMORY_CPU, 0);
   }
   if (responder.Finalize()) {
     RETURN_IF_CUDA_ERROR(
