@@ -87,8 +87,8 @@ class ModelInstanceState : public BackendModelInstance {
       TRITONBACKEND_Request** requests, uint32_t request_count,
       std::vector<TRITONBACKEND_Response*>& responses) = 0;
 
-  // Loads the bundle with trtmc::load_task and the model's KV cache
-  // parameters.
+  // Loads the bundle with trtmc::load_task and the model's KV cache size.
+  // load_task takes no memory ratio.
   TRITONSERVER_Error* LoadSdkTask(std::shared_ptr<trtmc::ITask>* task);
 
   // Copies one request's configured inputs to host NamedTensors.

@@ -256,28 +256,25 @@ if(TRITON_ENABLE_TENSORRT_MULTI_DEVICE)
 endif()
 
 # TensorRT Model Connect is part of every build. platform "model_connect" loads
-# a bundle and runs its header task: text_continuation through libtrtmc_c.so,
-# or text_generation and structured_ranking through libtrtmc_runtime.so. The
+# a bundle and runs its header task: text_continuation and structured_ranking
+# through libtrtmc_c.so, or text_generation through libtrtmc_runtime.so. The
 # SDK is expected to already be installed, the same way libnvinfer is.
-find_path(TRTMC_INCLUDE_DIR NAMES trtmc/trtmc.h)
+# trtmc/ranking.h sits beside trtmc/trtmc.h in an SDK new enough for
+# structured_ranking.
+find_path(TRTMC_INCLUDE_DIR NAMES trtmc/ranking.h)
 find_path(TRTMC_RUNTIME_INCLUDE_DIR NAMES trtmc/runtime/family_loader.h)
-find_path(TRTMC_RANKING_INCLUDE_DIR NAMES trtmc/structured_ranking.h)
 find_library(TRTMC_C_LIBRARY NAMES trtmc_c)
 find_library(TRTMC_RUNTIME_LIBRARY NAMES trtmc_runtime)
 if(NOT TRTMC_INCLUDE_DIR OR
    NOT TRTMC_RUNTIME_INCLUDE_DIR OR
-   NOT TRTMC_RANKING_INCLUDE_DIR OR
    NOT TRTMC_C_LIBRARY OR
    NOT TRTMC_RUNTIME_LIBRARY)
   message(FATAL_ERROR
-    "TensorRT Model Connect SDK not found (trtmc/trtmc.h, "
-    "trtmc/runtime/family_loader.h, trtmc/structured_ranking.h, "
-    "libtrtmc_c.so, and libtrtmc_runtime.so).")
+    "TensorRT Model Connect SDK not found (trtmc/ranking.h, "
+    "trtmc/runtime/family_loader.h, libtrtmc_c.so, and libtrtmc_runtime.so).")
 endif()
 message(STATUS "TensorRT Model Connect: ${TRTMC_C_LIBRARY}")
-# Ranking headers come first so score() uses that tensor ABI.
 target_include_directories(triton-tensorrt-backend BEFORE PRIVATE
-  ${TRTMC_RANKING_INCLUDE_DIR}
   ${TRTMC_RUNTIME_INCLUDE_DIR}
   ${TRTMC_INCLUDE_DIR})
 target_link_libraries(triton-tensorrt-backend PRIVATE

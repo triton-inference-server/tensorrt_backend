@@ -184,6 +184,8 @@ TextContinuationInstanceState::~TextContinuationInstanceState()
 TRITONSERVER_Error*
 TextContinuationInstanceState::LoadModel()
 {
+  // TODO: A common function to load the model and get the task API once more
+  // tasks are supported.
   RETURN_IF_ERROR(GetTrtmcApi(&trtmc_));
 
   trtmc_error* error = nullptr;

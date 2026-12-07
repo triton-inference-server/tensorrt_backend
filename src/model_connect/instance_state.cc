@@ -336,10 +336,16 @@ ModelInstanceState::LoadSdkTask(std::shared_ptr<trtmc::ITask>* task)
 {
   const std::string& bundle_task = model_state_->BundleTask();
   const Parameters& parameters = model_state_->Parameters();
+  if (parameters.kv_cache_memory_ratio != 0) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_UNSUPPORTED,
+        (std::string("model_connect task '") + bundle_task +
+         "' does not accept 'kv_cache_memory_ratio'")
+            .c_str());
+  }
   try {
     *task = trtmc::load_task(
-        model_state_->BundlePath(), {}, parameters.kv_cache_size_bytes, {},
-        false, parameters.kv_cache_memory_ratio);
+        model_state_->BundlePath(), {}, parameters.kv_cache_size_bytes);
   }
   catch (const std::bad_alloc&) {
     return TRITONSERVER_ErrorNew(

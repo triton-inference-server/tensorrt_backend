@@ -30,7 +30,7 @@
 #include <vector>
 
 #include "model_connect/instance_state.hh"
-#include "trtmc/structured_ranking.h"
+#include "trtmc/trtmc.h"
 
 namespace triton::backend::tensorrt::model_connect {
 
@@ -44,6 +44,7 @@ class RankingInstanceState : public ModelInstanceState {
   RankingInstanceState(
       ModelState* model_state,
       TRITONBACKEND_ModelInstance* triton_model_instance);
+  // Stops the metrics, then releases the loaded model.
   ~RankingInstanceState() override;
 
  private:
@@ -60,17 +61,19 @@ class RankingInstanceState : public ModelInstanceState {
       TRITONBACKEND_Request** requests, uint32_t request_count,
       std::vector<TRITONBACKEND_Response*>& responses) override;
 
+  struct Metrics;
   // Creates this instance's gauges and samples them until the instance is
   // destroyed.
   TRITONSERVER_Error* StartMetrics();
-  // Writes the current metric values until the instance begins to shut down.
-  void PollMetrics();
+  // Writes the current metric values until the instance begins to shut down,
+  // or returns the error that stops it first. metrics outlives the thread,
+  // which ~Metrics joins.
+  TRITONSERVER_Error* PollMetrics(Metrics* metrics);
 
-  std::shared_ptr<trtmc::ITask> task_;
-  // Points into task_.
-  trtmc::IStructuredRanking* ranking_{nullptr};
-  struct Metrics;
-  // Declared after the task so the publisher stops before the task is freed.
+  const trtmc_core_api_v1* trtmc_{nullptr};
+  trtmc_model* model_{nullptr};
+  // Owned by model_. Valid until model_release.
+  const trtmc_structured_ranking_api_v1* ranking_{nullptr};
   std::unique_ptr<Metrics> metrics_;
 };
 
