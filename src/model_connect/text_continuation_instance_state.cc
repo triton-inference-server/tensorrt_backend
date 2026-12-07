@@ -74,6 +74,37 @@ AppendContinuationItems(
   return count;
 }
 
+// Sets api to the task API table at this backend's API version, or to nullptr
+// when the loaded model does not provide the task.
+TRITONSERVER_Error*
+FindTaskApi(
+    const trtmc_core_api_v1* trtmc, trtmc_model* model,
+    const trtmc_string_view& task, const uint64_t byte_size,
+    const trtmc_api_header** api)
+{
+  trtmc_error* error = nullptr;
+  const trtmc_status status = trtmc->model_get_task_api(
+      model, task, TRTMC_API_VERSION_MAJOR, TRTMC_API_VERSION_MINOR, api,
+      &error);
+  TRITONSERVER_Error* err = TrtmcStatusError(trtmc, status, error);
+  if (status == TRTMC_UNSUPPORTED) {
+    TRITONSERVER_ErrorDelete(err);
+    return nullptr;
+  }
+  RETURN_IF_ERROR(err);
+  if (*api == nullptr || (*api)->major != TRTMC_API_VERSION_MAJOR ||
+      (*api)->minor != TRTMC_API_VERSION_MINOR ||
+      (*api)->byte_size < byte_size) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_UNSUPPORTED,
+        ("loaded bundle does not provide " + std::string(task.data, task.size) +
+         " API " TRTMC_API_STR(TRTMC_API_VERSION_MAJOR) "." TRTMC_API_STR(
+             TRTMC_API_VERSION_MINOR))
+            .c_str());
+  }
+  return nullptr;
+}
+
 // One run_batch call. On success, keep owns the batch result and views holds
 // one borrowed view per item, in order.
 TRITONSERVER_Error*
@@ -107,8 +138,35 @@ RunContinuationBatch(
   return nullptr;
 }
 
+// One text_continuation run call per item, in order. On success, keep owns
+// every result and views holds one borrowed view per item.
+TRITONSERVER_Error*
+RunContinuationItems(
+    const trtmc_core_api_v1* trtmc, trtmc_model* model,
+    const trtmc_text_continuation_api_v1* text,
+    const std::vector<trtmc_batch_text_continuation_item_v1>& items,
+    std::shared_ptr<void>* keep, std::vector<trtmc_text_result_view_v1>* views)
+{
+  auto results = std::make_shared<std::vector<std::shared_ptr<void>>>();
+  results->reserve(items.size());
+  *keep = results;
+  views->assign(items.size(), trtmc_text_result_view_v1{});
+  for (size_t i = 0; i < items.size(); ++i) {
+    trtmc_result* raw = nullptr;
+    RETURN_IF_TRTMC_ERROR(
+        trtmc, text->run, model, &items[i].input, nullptr, &raw);
+    results->emplace_back(raw, [trtmc](void* result) {
+      if (trtmc != nullptr && result != nullptr) {
+        trtmc->result_release(static_cast<trtmc_result*>(result));
+      }
+    });
+    RETURN_IF_TRTMC_ERROR(trtmc, text->result_view, raw, &(*views)[i]);
+  }
+  return nullptr;
+}
+
 // One request's output from views [begin, begin + count). Strings borrow the
-// batch result, which keep owns. Token rows must share a length so the tensor
+// task results, which keep owns. Token rows must share a length so the tensor
 // is rectangular, and are copied. With max_batch_size greater than 0, the
 // shape keeps the batch dimension.
 TRITONSERVER_Error*
@@ -189,29 +247,64 @@ TextContinuationInstanceState::LoadModel()
   const trtmc_string_view bundle{bundle_path.data(), bundle_path.size()};
   RETURN_IF_TRTMC_ERROR(trtmc_, trtmc_->model_load, bundle, nullptr, &model_);
 
-  const trtmc_string_view task{
+  const trtmc_string_view batch_task{
       TRTMC_TASK_BATCH_TEXT_CONTINUATION,
       sizeof(TRTMC_TASK_BATCH_TEXT_CONTINUATION) - 1};
   const trtmc_api_header* api = nullptr;
-  RETURN_IF_TRTMC_ERROR(
-      trtmc_, trtmc_->model_get_task_api, model_, task, TRTMC_API_VERSION_MAJOR,
-      TRTMC_API_VERSION_MINOR, &api);
-  if (api == nullptr || api->major != TRTMC_API_VERSION_MAJOR ||
-      api->minor != TRTMC_API_VERSION_MINOR ||
-      api->byte_size < sizeof(trtmc_batch_text_continuation_api_v1)) {
+  RETURN_IF_ERROR(FindTaskApi(
+      trtmc_, model_, batch_task, sizeof(trtmc_batch_text_continuation_api_v1),
+      &api));
+  if (api != nullptr) {
+    const auto* batch_api =
+        reinterpret_cast<const trtmc_batch_text_continuation_api_v1*>(api);
+    if (batch_api->run_batch == nullptr || batch_api->result_count == nullptr ||
+        batch_api->result_item_view == nullptr) {
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_UNSUPPORTED,
+          "loaded bundle does not provide batch_text_continuation");
+    }
+    continue_ =
+        [this, batch_api](
+            const std::vector<trtmc_batch_text_continuation_item_v1>& items,
+            std::shared_ptr<void>* keep,
+            std::vector<trtmc_text_result_view_v1>* views) {
+          return RunContinuationBatch(
+              trtmc_, model_, batch_api, items, keep, views);
+        };
+    return nullptr;
+  }
+
+  const trtmc_string_view text_task{
+      TRTMC_TASK_TEXT_CONTINUATION, sizeof(TRTMC_TASK_TEXT_CONTINUATION) - 1};
+  RETURN_IF_ERROR(FindTaskApi(
+      trtmc_, model_, text_task, sizeof(trtmc_text_continuation_api_v1), &api));
+  if (api == nullptr) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_UNSUPPORTED,
-        "loaded bundle does not provide batch_text_continuation "
-        "API " TRTMC_API_STR(TRTMC_API_VERSION_MAJOR) "." TRTMC_API_STR(
-            TRTMC_API_VERSION_MINOR));
+        "loaded bundle provides neither batch_text_continuation nor "
+        "text_continuation API " TRTMC_API_STR(
+            TRTMC_API_VERSION_MAJOR) "." TRTMC_API_STR(TRTMC_API_VERSION_MINOR));
   }
-  batch_ = reinterpret_cast<const trtmc_batch_text_continuation_api_v1*>(api);
-  if (batch_->run_batch == nullptr || batch_->result_count == nullptr ||
-      batch_->result_item_view == nullptr) {
+  const auto* text =
+      reinterpret_cast<const trtmc_text_continuation_api_v1*>(api);
+  if (text->run == nullptr || text->result_view == nullptr) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_UNSUPPORTED,
-        "loaded bundle does not provide batch_text_continuation");
+        "loaded bundle does not provide text_continuation");
   }
+  if (model_state_->MaxBatchSize() > 0) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_INVALID_ARG,
+        "model_connect text_continuation with max_batch_size greater than 0 "
+        "requires a bundle that provides batch_text_continuation");
+  }
+  continue_ =
+      [this, text](
+          const std::vector<trtmc_batch_text_continuation_item_v1>& items,
+          std::shared_ptr<void>* keep,
+          std::vector<trtmc_text_result_view_v1>* views) {
+        return RunContinuationItems(trtmc_, model_, text, items, keep, views);
+      };
   return nullptr;
 }
 
@@ -242,9 +335,8 @@ TextContinuationInstanceState::ValidateInput(
   return nullptr;
 }
 
-// A copy failure fails only that request. A run_batch failure
-// fails every request in the batch. A response write failure fails only that
-// response.
+// A copy failure fails only that request. A task failure fails every request
+// in the batch. A response write failure fails only that response.
 TRITONSERVER_Error*
 TextContinuationInstanceState::Execute(
     TRITONBACKEND_Request** requests, const uint32_t request_count,
@@ -253,7 +345,7 @@ TextContinuationInstanceState::Execute(
   const int max_batch_size = model_state_->MaxBatchSize();
   std::vector<size_t> batch_indices;
   std::vector<uint64_t> counts;
-  // The items borrow these input bytes until run_batch returns.
+  // The items borrow these input bytes until the task calls return.
   std::vector<NamedTensor> inputs;
   inputs.reserve(request_count);
   std::vector<trtmc_batch_text_continuation_item_v1> items;
@@ -278,13 +370,12 @@ TextContinuationInstanceState::Execute(
     return nullptr;
   }
 
-  // The views borrow the batch result, which keep holds until every response
+  // The views borrow the task results, which keep holds until every response
   // is written.
   std::shared_ptr<void> keep;
   std::vector<trtmc_text_result_view_v1> views;
   SET_TIMESTAMP(compute_start_ns_);
-  RETURN_IF_ERROR(
-      RunContinuationBatch(trtmc_, model_, batch_, items, &keep, &views));
+  RETURN_IF_ERROR(continue_(items, &keep, &views));
   SET_TIMESTAMP(compute_end_ns_);
   size_t begin = 0;
   for (size_t i = 0; i < batch_indices.size(); ++i) {
