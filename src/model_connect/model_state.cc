@@ -87,8 +87,9 @@ ParseTensorGroup(
     if (allow_ragged_batch) {
       return TRITONSERVER_ErrorNew(
           TRITONSERVER_ERROR_UNSUPPORTED,
-          ("model_connect does not support allow_ragged_batch for " +
-           std::string(group) + " '" + parsed.name + "'")
+          TOSTRING(
+              "model_connect does not support allow_ragged_batch for "
+              << group << " '" << parsed.name << "'")
               .c_str());
     }
     tensors->push_back(std::move(parsed));
@@ -151,9 +152,10 @@ RequireTextTensors(
       }
       return TRITONSERVER_ErrorNew(
           TRITONSERVER_ERROR_INVALID_ARG,
-          (std::string("model_connect text task ") + group + " '" +
-           tensor.name + "' must be TYPE_STRING" +
-           (allow_token_ids ? " or TYPE_INT32" : ""))
+          TOSTRING(
+              "model_connect text task "
+              << group << " '" << tensor.name << "' must be TYPE_STRING"
+              << (allow_token_ids ? " or TYPE_INT32" : ""))
               .c_str());
     }
   }
@@ -256,8 +258,9 @@ ModelState::ValidateTensors()
       if (generation && MaxBatchSize() > 0) {
         return TRITONSERVER_ErrorNew(
             TRITONSERVER_ERROR_INVALID_ARG,
-            (std::string("model_connect task '") + bundle_task_ +
-             "' requires max_batch_size 0")
+            TOSTRING(
+                "model_connect task '" << bundle_task_
+                                       << "' requires max_batch_size 0")
                 .c_str());
       }
       RETURN_IF_ERROR(RequireTextTensors(inputs_, outputs_, !generation));
@@ -315,9 +318,11 @@ ModelState::ValidateModelConfig()
       (params.kv_cache_size_bytes != 0 || params.kv_cache_memory_ratio != 0)) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_UNSUPPORTED,
-        (std::string("model_connect task '") + bundle_task_ +
-         "' does not accept 'kv_cache_size_bytes' or "
-         "'kv_cache_memory_ratio'")
+        TOSTRING(
+            "model_connect task '"
+            << bundle_task_
+            << "' does not accept 'kv_cache_size_bytes' or "
+               "'kv_cache_memory_ratio'")
             .c_str());
   }
   return ValidateTensors();

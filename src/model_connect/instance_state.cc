@@ -129,7 +129,7 @@ CaughtRequestError()
   catch (const std::exception& ex) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INTERNAL,
-        (std::string("model_connect request failed: ") + ex.what()).c_str());
+        TOSTRING("model_connect request failed: " << ex.what()).c_str());
   }
 }
 

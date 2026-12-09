@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "model_connect/trtmc_utils.hh"
+#include "tensorrt.hh"
 #include "triton/backend/backend_common.h"
 
 namespace triton::backend::tensorrt::model_connect {
@@ -97,9 +98,11 @@ FindTaskApi(
       (*api)->byte_size < byte_size) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_UNSUPPORTED,
-        ("loaded bundle does not provide " + std::string(task.data, task.size) +
-         " API " TRTMC_API_STR(TRTMC_API_VERSION_MAJOR) "." TRTMC_API_STR(
-             TRTMC_API_VERSION_MINOR))
+        TOSTRING(
+            "loaded bundle does not provide "
+            << std::string(task.data, task.size)
+            << " API " TRTMC_API_STR(TRTMC_API_VERSION_MAJOR) "." TRTMC_API_STR(
+                   TRTMC_API_VERSION_MINOR))
             .c_str());
   }
   return nullptr;
