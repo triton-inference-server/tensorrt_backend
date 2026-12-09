@@ -44,9 +44,9 @@ set(TRITON_REPO_ORGANIZATION "https://github.com/triton-inference-server" CACHE 
 set(TRITON_BACKEND_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/backend repo.")
 set(TRITON_CORE_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/core repo.")
 set(TRITON_COMMON_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/common repo.")
+set(TRITON_THIRD_PARTY_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/third_party repo.")
 set(TRT_MODEL_CONNECT_REPO_TAG "main" CACHE STRING "TensorRT Model Connect tag or branch to build the SDK from")
 set(TRT_MODEL_CONNECT_REPO "https://github.com/NVIDIA/TensorRT-Model-Connect.git" CACHE STRING "TensorRT Model Connect repository to build the SDK from")
-set(NLOHMANN_JSON_REPO "https://github.com/nlohmann/json.git" CACHE STRING "nlohmann-json repository to build the SDK against")
 # The model families that implement structured_ranking, text_continuation, or
 # text_generation, the tasks the backend serves: those with a class in
 # families/<family>/runtime that derives from IStructuredRanking,
@@ -281,18 +281,15 @@ endif()
 # loads model families from the directory of libtrtmc_runtime.so.
 include(ExternalProject)
 
-# The SDK requires nlohmann_json 3.11 or newer. Keep this tag in step with the
-# nlohmann-json that triton-inference-server/third_party builds.
-ExternalProject_Add(
-  nlohmann-json
-  GIT_REPOSITORY ${NLOHMANN_JSON_REPO}
-  GIT_TAG v3.11.3
-  GIT_SHALLOW ON
-  UPDATE_DISCONNECTED ON
-  CMAKE_ARGS
-    -DCMAKE_INSTALL_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/nlohmann-json
-    -DJSON_BuildTests=OFF
+# third_party's nlohmann-json target provides the nlohmann_json, 3.11 or newer,
+# that the SDK requires.
+set(TRITON_THIRD_PARTY_INSTALL_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/third-party" CACHE STRING "Location of third-party build")
+FetchContent_Declare(
+  repo-third-party
+  GIT_REPOSITORY ${TRITON_REPO_ORGANIZATION}/third_party.git
+  GIT_TAG ${TRITON_THIRD_PARTY_REPO_TAG}
 )
+FetchContent_MakeAvailable(repo-third-party)
 
 set(TRTMC_SDK_DIR ${CMAKE_CURRENT_BINARY_DIR}/trtmc-sdk)
 set(TRTMC_C_LIBRARY ${TRTMC_SDK_DIR}/lib/libtrtmc_c.so)
@@ -316,7 +313,7 @@ ExternalProject_Add(
     -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
     -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
     -DCMAKE_INSTALL_LIBDIR=lib
-    -DCMAKE_PREFIX_PATH=${CMAKE_CURRENT_BINARY_DIR}/nlohmann-json
+    -Dnlohmann_json_DIR=${TRITON_THIRD_PARTY_INSTALL_PREFIX}/nlohmann_json/share/cmake/nlohmann_json
     -DTRTMC_TRT_INCLUDE_DIR=${NVINFER_INCLUDE_DIR}
     -DTRTMC_TRT_LIBRARY=${NVINFER_LIBRARY}
     -DTRTMC_BUILD_SERVER=OFF
