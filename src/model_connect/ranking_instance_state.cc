@@ -30,6 +30,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -97,7 +98,7 @@ struct RankingInstanceState::Metrics {
   struct TritonMetric {
     TRITONSERVER_MetricFamily* family{nullptr};
     TRITONSERVER_Metric* metric{nullptr};
-    double (*read)(const trtmc_ranking_cache_stats_v1&){nullptr};
+    std::function<double(const trtmc_ranking_cache_stats_v1&)> read;
   };
 
   std::vector<TritonMetric> metrics;
