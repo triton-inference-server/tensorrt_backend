@@ -297,8 +297,9 @@ ModelInstanceState::LoadSdkTask(std::shared_ptr<trtmc::ITask>* task)
   if (parameters.kv_cache_memory_ratio != 0) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_UNSUPPORTED,
-        (std::string("model_connect task '") + bundle_task +
-         "' does not accept 'kv_cache_memory_ratio'")
+        TOSTRING(
+            "model_connect task '"
+            << bundle_task << "' does not accept 'kv_cache_memory_ratio'")
             .c_str());
   }
   try {
