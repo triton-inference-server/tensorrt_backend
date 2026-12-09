@@ -68,6 +68,8 @@ ParseTensorGroup(
         tensor.MemberAsString("name", &tensor_name, &tensor_name_len));
     parsed.name.assign(tensor_name, tensor_name_len);
 
+    // Triton hands the backend tensors in the reshape shape when one is given,
+    // and in the dims shape otherwise.
     common::TritonJson::Value reshape;
     if (tensor.Find("reshape", &reshape)) {
       RETURN_IF_ERROR(backend::ParseShape(reshape, "shape", &parsed.shape));
@@ -107,8 +109,9 @@ RequireRankingTensors(
     if (!RankingFeatureType(input.datatype, &type)) {
       return TRITONSERVER_ErrorNew(
           TRITONSERVER_ERROR_INVALID_ARG,
-          (std::string("model_connect input '") + input.name +
-           "' must be TYPE_FP32, TYPE_INT32, or TYPE_INT64")
+          TOSTRING(
+              "model_connect input '"
+              << input.name << "' must be TYPE_FP32, TYPE_INT32, or TYPE_INT64")
               .c_str());
     }
   }
@@ -120,10 +123,11 @@ RequireRankingTensors(
   if (outputs[0].shape.size() + (max_batch_size > 0 ? 1 : 0) != 2) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INVALID_ARG,
-        (std::string("model_connect structured_ranking output '") +
-         outputs[0].name +
-         "' must be [rows, candidates]: two dims, or one dim when "
-         "max_batch_size is greater than 0")
+        TOSTRING(
+            "model_connect structured_ranking output '"
+            << outputs[0].name
+            << "' must be [rows, candidates]: two dims, or one dim when "
+               "max_batch_size is greater than 0")
             .c_str());
   }
   return nullptr;
