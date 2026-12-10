@@ -65,6 +65,13 @@ set(TRT_MODEL_CONNECT_FAMILIES
   qwen3_vl_moe qwen_moe qwen_vl rwkv smollm3 stablelm starcoder2 t5 t5gemma2
   xglm
   CACHE STRING "TensorRT Model Connect model families to build and install with the backend")
+# minicpmv4_6 needs ICU 72 or newer, which RHEL 9 does not ship.
+find_package(ICU COMPONENTS uc QUIET)
+if(ICU_FOUND AND ICU_VERSION VERSION_LESS 72)
+  message(STATUS "Leaving out minicpmv4_6, which needs ICU 72 or newer; found ICU ${ICU_VERSION}")
+  list(REMOVE_ITEM TRT_MODEL_CONNECT_FAMILIES minicpmv4_6)
+endif()
+message(STATUS "TensorRT Model Connect families: ${TRT_MODEL_CONNECT_FAMILIES}")
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
