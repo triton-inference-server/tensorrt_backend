@@ -295,9 +295,10 @@ set(TRTMC_SDK_DIR ${CMAKE_CURRENT_BINARY_DIR}/trtmc-sdk)
 set(TRTMC_C_LIBRARY ${TRTMC_SDK_DIR}/lib/libtrtmc_c.so)
 set(TRTMC_RUNTIME_LIBRARY ${TRTMC_SDK_DIR}/lib/libtrtmc_runtime.so)
 # The SDK builds against the same TensorRT headers and library as the backend.
+# The RHEL manylinux image installs TensorRT into the CUDA toolkit's include directory.
 find_path(NVINFER_INCLUDE_DIR
   NAMES NvInferRuntime.h
-  HINTS ${TRITON_TENSORRT_INCLUDE_PATHS}
+  HINTS ${CUDAToolkit_INCLUDE_DIRS}
   REQUIRED
 )
 ExternalProject_Add(
