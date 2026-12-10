@@ -305,7 +305,7 @@ set(TRTMC_RUNTIME_LIBRARY ${TRTMC_SDK_DIR}/lib/libtrtmc_runtime.so)
 # The RHEL manylinux image installs TensorRT into the CUDA toolkit's include directory.
 find_path(NVINFER_INCLUDE_DIR
   NAMES NvInferRuntime.h
-  HINTS ${CUDAToolkit_INCLUDE_DIRS}
+  HINTS ${TRITON_TENSORRT_INCLUDE_PATHS} ${CUDAToolkit_INCLUDE_DIRS}
   REQUIRED
 )
 ExternalProject_Add(
