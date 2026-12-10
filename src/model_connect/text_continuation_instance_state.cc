@@ -69,17 +69,15 @@ RunTextTask(
   const trtmc_text_continuation_request_v1 request =
       ContinuationRequest(inputs[0]);
   trtmc_result* raw = nullptr;
-  trtmc_error* error = nullptr;
-  trtmc_status status = text->run(model, &request, nullptr, &raw, &error);
+  RETURN_IF_TRTMC_ERROR(trtmc, text->run, model, &request, nullptr, &raw);
   std::shared_ptr<void> keep(raw, [trtmc](void* result) {
     if (trtmc != nullptr && result != nullptr) {
       trtmc->result_release(static_cast<trtmc_result*>(result));
     }
   });
-  RETURN_IF_ERROR(TrtmcStatusError(trtmc, status, error));
 
   trtmc_text_result_view_v1 view{};
-  RETURN_IF_TRTMC_ERROR(trtmc, error, text->result_view(raw, &view, &error));
+  RETURN_IF_TRTMC_ERROR(trtmc, text->result_view, raw, &view);
   return AppendTextOutput(
       model_state, view.text, view.token_ids.data, view.token_ids.size, keep,
       outputs);
@@ -126,22 +124,20 @@ TextContinuationInstanceState::Load()
             .c_str());
   }
 
+  // TODO: A common function to load the model and get the task API once more
+  // tasks are supported.
   RETURN_IF_ERROR(GetTrtmcApi(&trtmc_));
 
-  trtmc_error* error = nullptr;
   const std::string& bundle_path = model_state_->BundlePath();
   const trtmc_string_view bundle{bundle_path.data(), bundle_path.size()};
-  RETURN_IF_TRTMC_ERROR(
-      trtmc_, error, trtmc_->model_load(bundle, nullptr, &model_, &error));
+  RETURN_IF_TRTMC_ERROR(trtmc_, trtmc_->model_load, bundle, nullptr, &model_);
 
   const trtmc_string_view task{
       TRTMC_TASK_TEXT_CONTINUATION, sizeof(TRTMC_TASK_TEXT_CONTINUATION) - 1};
   const trtmc_api_header* api = nullptr;
   RETURN_IF_TRTMC_ERROR(
-      trtmc_, error,
-      trtmc_->model_get_task_api(
-          model_, task, TRTMC_API_VERSION_MAJOR, TRTMC_API_VERSION_MINOR, &api,
-          &error));
+      trtmc_, trtmc_->model_get_task_api, model_, task, TRTMC_API_VERSION_MAJOR,
+      TRTMC_API_VERSION_MINOR, &api);
   if (api == nullptr || api->major != TRTMC_API_VERSION_MAJOR ||
       api->minor != TRTMC_API_VERSION_MINOR ||
       api->byte_size < sizeof(trtmc_text_continuation_api_v1)) {

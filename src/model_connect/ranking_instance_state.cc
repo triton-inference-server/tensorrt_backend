@@ -31,6 +31,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -45,40 +46,49 @@ namespace triton::backend::tensorrt::model_connect {
 
 namespace {
 
-// Moves host inputs into score() and moves the scored tensors back out.
+// One run call. The features borrow the host inputs, and the output borrows
+// the result's score matrix, which keep releases after the response write
+// finishes.
 TRITONSERVER_Error*
 RunRankingTask(
-    trtmc::IStructuredRanking* ranking, std::vector<NamedTensor>& inputs,
-    std::vector<NamedTensor>* outputs)
+    const trtmc_core_api_v1* trtmc, trtmc_model* model,
+    const trtmc_structured_ranking_api_v1* ranking, ModelState* model_state,
+    const std::vector<NamedTensor>& inputs, std::vector<NamedTensor>* outputs)
 {
-  // Move the host bytes in. score() returns its own buffers.
-  std::vector<trtmc::FeatureTensor> features;
+  std::vector<trtmc_ranking_feature_v1> features;
   features.reserve(inputs.size());
-  for (NamedTensor& input : inputs) {
-    trtmc::FeatureTensor feature;
-    feature.name = std::move(input.name);
-    feature.shape = std::move(input.shape);
-    feature.bytes = std::move(input.bytes);
+  for (const NamedTensor& input : inputs) {
+    trtmc_ranking_feature_v1& feature = features.emplace_back();
+    feature.name = {input.name.data(), input.name.size()};
     // ValidateInput accepted this datatype.
-    NumericType(input.datatype, &feature.dtype);
-    features.push_back(std::move(feature));
+    RankingFeatureType(input.datatype, &feature.type);
+    feature.shape = input.shape.data();
+    feature.rank = input.shape.size();
+    feature.data = input.bytes.data();
+    feature.byte_size = input.bytes.size();
   }
-  std::vector<trtmc::FeatureTensor> scored = ranking->score(features);
-  outputs->reserve(scored.size());
-  for (trtmc::FeatureTensor& feature : scored) {
-    NamedTensor output;
-    output.name = std::move(feature.name);
-    output.shape = std::move(feature.shape);
-    output.bytes = std::move(feature.bytes);
-    if (!TritonType(feature.dtype, &output.datatype)) {
-      return TRITONSERVER_ErrorNew(
-          TRITONSERVER_ERROR_INTERNAL,
-          (std::string("unexpected datatype for inference output '") +
-           output.name + "'")
-              .c_str());
+  const trtmc_structured_ranking_request_v1 request{
+      features.data(), features.size()};
+  trtmc_result* raw = nullptr;
+  RETURN_IF_TRTMC_ERROR(trtmc, ranking->run, model, &request, nullptr, &raw);
+  std::shared_ptr<void> keep(raw, [trtmc](void* result) {
+    if (trtmc != nullptr && result != nullptr) {
+      trtmc->result_release(static_cast<trtmc_result*>(result));
     }
-    outputs->push_back(std::move(output));
-  }
+  });
+
+  trtmc_candidate_scores_view_v1 view{};
+  RETURN_IF_TRTMC_ERROR(trtmc, ranking->result_view, raw, &view);
+  // ModelState requires exactly one TYPE_FP32 output.
+  NamedTensor& output = outputs->emplace_back();
+  output.name = model_state->Outputs()[0].name;
+  output.datatype = TRITONSERVER_TYPE_FP32;
+  output.shape = {
+      static_cast<int64_t>(view.scores.rows),
+      static_cast<int64_t>(view.scores.columns)};
+  output.external = view.scores.data;
+  output.external_size = view.scores.count * sizeof(float);
+  output.external_keep = std::move(keep);
   return nullptr;
 }
 
@@ -88,7 +98,7 @@ struct RankingInstanceState::Metrics {
   struct TritonMetric {
     TRITONSERVER_MetricFamily* family{nullptr};
     TRITONSERVER_Metric* metric{nullptr};
-    std::function<double()> read;
+    std::function<double(const trtmc_ranking_cache_stats_v1&)> read;
   };
 
   std::vector<TritonMetric> metrics;
@@ -132,31 +142,63 @@ RankingInstanceState::RankingInstanceState(
 {
 }
 
-RankingInstanceState::~RankingInstanceState() = default;
+RankingInstanceState::~RankingInstanceState()
+{
+  // The publisher reads model_.
+  metrics_.reset();
+  if (trtmc_ != nullptr && model_ != nullptr) {
+    trtmc_->model_release(model_);
+  }
+}
 
 TRITONSERVER_Error*
 RankingInstanceState::Load()
 {
-  RETURN_IF_ERROR(LoadSdkTask(&task_));
-  ranking_ = dynamic_cast<trtmc::IStructuredRanking*>(task_.get());
-  if (ranking_ == nullptr) {
+  RETURN_IF_ERROR(GetTrtmcApi(&trtmc_));
+
+  const std::string& bundle_path = model_state_->BundlePath();
+  const trtmc_string_view bundle{bundle_path.data(), bundle_path.size()};
+  RETURN_IF_TRTMC_ERROR(trtmc_, trtmc_->model_load, bundle, nullptr, &model_);
+
+  const trtmc_string_view task{
+      TRTMC_TASK_STRUCTURED_RANKING, sizeof(TRTMC_TASK_STRUCTURED_RANKING) - 1};
+  const trtmc_api_header* api = nullptr;
+  RETURN_IF_TRTMC_ERROR(
+      trtmc_, trtmc_->model_get_task_api, model_, task, TRTMC_API_VERSION_MAJOR,
+      TRTMC_API_VERSION_MINOR, &api);
+  if (api == nullptr || api->major != TRTMC_API_VERSION_MAJOR ||
+      api->minor != TRTMC_API_VERSION_MINOR ||
+      api->byte_size < sizeof(trtmc_structured_ranking_api_v1)) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_UNSUPPORTED,
-        "bundle task structured_ranking did not load IStructuredRanking");
+        "loaded bundle does not provide structured_ranking "
+        "API " TRTMC_API_STR(TRTMC_API_VERSION_MAJOR) "." TRTMC_API_STR(
+            TRTMC_API_VERSION_MINOR));
+  }
+  ranking_ = reinterpret_cast<const trtmc_structured_ranking_api_v1*>(api);
+
+  // A family without a cache rejects configure_cache, so it is called only
+  // when the model sets a budget.
+  const Parameters& parameters = model_state_->Parameters();
+  if (parameters.kv_cache_size_bytes != 0 ||
+      parameters.kv_cache_memory_ratio != 0) {
+    RETURN_IF_TRTMC_ERROR(
+        trtmc_, ranking_->configure_cache, model_,
+        parameters.kv_cache_size_bytes, parameters.kv_cache_memory_ratio);
   }
   return StartMetrics();
 }
 
-// The configuration allows only numeric inputs and Triton checks each request
-// against it, so another type here is an internal error.
+// The configuration allows only ranking feature types and Triton checks each
+// request against it, so another type here is an internal error.
 TRITONSERVER_Error*
 RankingInstanceState::ValidateInput(
     TRITONBACKEND_Input* input, const char* name,
     const TRITONSERVER_DataType datatype, const int64_t* shape,
     const uint32_t dims) const
 {
-  trtmc::DType dtype = trtmc::DType::kFloat32;
-  if (!NumericType(datatype, &dtype)) {
+  uint32_t type = 0;
+  if (!RankingFeatureType(datatype, &type)) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INTERNAL,
         (std::string("unexpected datatype TYPE_") +
@@ -176,7 +218,8 @@ RankingInstanceState::Execute(
       requests, responses,
       [this](
           std::vector<NamedTensor>& inputs, std::vector<NamedTensor>* outputs) {
-        return RunRankingTask(ranking_, inputs, outputs);
+        return RunRankingTask(
+            trtmc_, model_, ranking_, model_state_, inputs, outputs);
       });
 }
 
@@ -216,39 +259,41 @@ RankingInstanceState::StartMetrics()
   struct MetricSpec {
     const char* name;
     const char* description;
-    double (*read)(const trtmc::CacheStats&);
+    double (*read)(const trtmc_ranking_cache_stats_v1&);
   };
 
   // Shared definitions. Each instance creates its own gauges from this
   // table and reads that instance's cache statistics.
   static constexpr MetricSpec kMetrics[] = {
       {"hstu_kv_cache_supported", "1 when this instance has a managed KV cache",
-       [](const trtmc::CacheStats& s) { return s.supported ? 1.0 : 0.0; }},
+       [](const trtmc_ranking_cache_stats_v1& stats) {
+         return stats.supported != 0 ? 1.0 : 0.0;
+       }},
       {"hstu_kv_cache_budget_bytes", "KV cache budget in bytes",
-       [](const trtmc::CacheStats& stats) {
+       [](const trtmc_ranking_cache_stats_v1& stats) {
          return static_cast<double>(stats.budget_bytes);
        }},
       {"hstu_kv_cache_reserved_bytes", "Resident KV cache storage in bytes",
-       [](const trtmc::CacheStats& stats) {
+       [](const trtmc_ranking_cache_stats_v1& stats) {
          return static_cast<double>(stats.reserved_bytes);
        }},
       {"hstu_kv_cache_used_bytes",
        "KV cache bytes active for the current request",
-       [](const trtmc::CacheStats& stats) {
+       [](const trtmc_ranking_cache_stats_v1& stats) {
          return static_cast<double>(stats.used_bytes);
        }},
       {"hstu_kv_cache_peak_bytes",
        "Maximum active KV cache bytes since this instance loaded",
-       [](const trtmc::CacheStats& stats) {
+       [](const trtmc_ranking_cache_stats_v1& stats) {
          return static_cast<double>(stats.peak_bytes);
        }},
       {"hstu_kv_cache_active_sequences",
        "Sequences currently using the KV cache",
-       [](const trtmc::CacheStats& stats) {
+       [](const trtmc_ranking_cache_stats_v1& stats) {
          return static_cast<double>(stats.active_sequences);
        }},
       {"hstu_kv_cache_allocation_failures", "KV cache allocation failures",
-       [](const trtmc::CacheStats& stats) {
+       [](const trtmc_ranking_cache_stats_v1& stats) {
          return static_cast<double>(stats.allocation_failures);
        }},
   };
@@ -257,9 +302,7 @@ RankingInstanceState::StartMetrics()
   for (const MetricSpec& spec : kMetrics) {
     metrics_->metrics.push_back(Metrics::TritonMetric{});
     Metrics::TritonMetric& metric = metrics_->metrics.back();
-    metric.read = [ranking = ranking_, read = spec.read]() {
-      return read(ranking->cache_stats());
-    };
+    metric.read = spec.read;
     TRITONSERVER_Error* err = TRITONSERVER_MetricFamilyNew(
         &metric.family, TRITONSERVER_METRIC_KIND_GAUGE, spec.name,
         spec.description);
@@ -282,7 +325,10 @@ RankingInstanceState::StartMetrics()
   }
 
   try {
-    metrics_->publisher = std::thread([this] { PollMetrics(); });
+    metrics_->publisher = std::thread([this, metrics = metrics_.get()] {
+      LOG_IF_ERROR(
+          PollMetrics(metrics), "model_connect cache statistics stopped");
+    });
   }
   catch (const std::exception& ex) {
     return TRITONSERVER_ErrorNew(
@@ -293,26 +339,24 @@ RankingInstanceState::StartMetrics()
   return nullptr;
 }
 
-void
-RankingInstanceState::PollMetrics()
+TRITONSERVER_Error*
+RankingInstanceState::PollMetrics(Metrics* metrics)
 {
-  if (metrics_ == nullptr || metrics_->metrics.empty()) {
-    return;
-  }
   while (true) {
-    for (const Metrics::TritonMetric& metric : metrics_->metrics) {
-      if (metric.metric == nullptr) {
-        continue;
-      }
+    // cache_stats waits for any run in progress on the model lock, so every
+    // gauge is set from one read.
+    trtmc_ranking_cache_stats_v1 stats{};
+    RETURN_IF_TRTMC_ERROR(trtmc_, ranking_->cache_stats, model_, &stats);
+    for (const Metrics::TritonMetric& metric : metrics->metrics) {
       LOG_IF_ERROR(
-          TRITONSERVER_MetricSet(metric.metric, metric.read()),
+          TRITONSERVER_MetricSet(metric.metric, metric.read(stats)),
           "failed to update model_connect metric");
     }
-    std::unique_lock<std::mutex> lock(metrics_->wait_mu);
-    if (metrics_->cv.wait_for(lock, std::chrono::milliseconds(10), [this] {
-          return metrics_->stop.load();
+    std::unique_lock<std::mutex> lock(metrics->wait_mu);
+    if (metrics->cv.wait_for(lock, std::chrono::milliseconds(10), [metrics] {
+          return metrics->stop.load();
         })) {
-      return;
+      return nullptr;
     }
   }
 }

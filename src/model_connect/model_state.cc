@@ -66,25 +66,53 @@ ParseTensorGroup(
     RETURN_IF_ERROR(
         tensor.MemberAsString("name", &tensor_name, &tensor_name_len));
     parsed.name.assign(tensor_name, tensor_name_len);
+
+    // Triton hands the backend tensors in the reshape shape when one is given,
+    // and in the dims shape otherwise.
+    common::TritonJson::Value reshape;
+    if (tensor.Find("reshape", &reshape)) {
+      RETURN_IF_ERROR(backend::ParseShape(reshape, "shape", &parsed.shape));
+    } else {
+      RETURN_IF_ERROR(backend::ParseShape(tensor, "dims", &parsed.shape));
+    }
     tensors->push_back(std::move(parsed));
   }
   return nullptr;
 }
 
+// structured_ranking reads TYPE_FP32, TYPE_INT32, and TYPE_INT64 features and
+// returns one TYPE_FP32 score matrix, [rows, candidates]. With batching, the
+// batch dimension is the rows.
 TRITONSERVER_Error*
-RequireNumericTensors(
-    const std::vector<NamedTensor>& tensors, const char* group)
+RequireRankingTensors(
+    const std::vector<NamedTensor>& inputs,
+    const std::vector<NamedTensor>& outputs, const int max_batch_size)
 {
-  for (const NamedTensor& tensor : tensors) {
-    trtmc::DType dtype = trtmc::DType::kFloat32;
-    if (!NumericType(tensor.datatype, &dtype)) {
+  for (const NamedTensor& input : inputs) {
+    uint32_t type = 0;
+    if (!RankingFeatureType(input.datatype, &type)) {
       return TRITONSERVER_ErrorNew(
           TRITONSERVER_ERROR_INVALID_ARG,
-          (std::string("model_connect ") + group + " '" + tensor.name +
-           "' must be TYPE_FP32, TYPE_FP16, TYPE_BF16, TYPE_INT8, "
-           "TYPE_INT32, or TYPE_INT64")
+          TOSTRING(
+              "model_connect input '"
+              << input.name << "' must be TYPE_FP32, TYPE_INT32, or TYPE_INT64")
               .c_str());
     }
+  }
+  if (outputs.size() != 1 || outputs[0].datatype != TRITONSERVER_TYPE_FP32) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_INVALID_ARG,
+        "model_connect structured_ranking requires one TYPE_FP32 output");
+  }
+  if (outputs[0].shape.size() + (max_batch_size > 0 ? 1 : 0) != 2) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_INVALID_ARG,
+        TOSTRING(
+            "model_connect structured_ranking output '"
+            << outputs[0].name
+            << "' must be [rows, candidates]: two dims, or one dim when "
+               "max_batch_size is greater than 0")
+            .c_str());
   }
   return nullptr;
 }
@@ -95,12 +123,11 @@ ReadBundleTask(const std::string& path, std::string* task, std::string* family)
   const trtmc_core_api_v1* trtmc = nullptr;
   RETURN_IF_ERROR(GetTrtmcApi(&trtmc));
 
-  trtmc_error* error = nullptr;
   trtmc_bundle* bundle = nullptr;
   const trtmc_string_view bundle_path{path.data(), path.size()};
-  RETURN_IF_TRTMC_ERROR(
-      trtmc, error, trtmc->bundle_open(bundle_path, &bundle, &error));
+  RETURN_IF_TRTMC_ERROR(trtmc, trtmc->bundle_open, bundle_path, &bundle);
   trtmc_bundle_info_v1 bundle_info{};
+  trtmc_error* error = nullptr;
   const trtmc_status status = trtmc->bundle_info(bundle, &bundle_info, &error);
   TRITONSERVER_Error* info_error = TrtmcStatusError(trtmc, status, error);
   if (info_error == nullptr) {
@@ -161,11 +188,10 @@ ModelState::ValidateTensors()
 {
   RETURN_IF_ERROR(ParseTensorGroup(ModelConfig(), "input", &inputs_));
   RETURN_IF_ERROR(ParseTensorGroup(ModelConfig(), "output", &outputs_));
-  if (TaskKindFor(bundle_task_) != TaskKind::kStructuredRanking) {
-    return nullptr;
+  if (TaskKindFor(bundle_task_) == TaskKind::kStructuredRanking) {
+    return RequireRankingTensors(inputs_, outputs_, MaxBatchSize());
   }
-  RETURN_IF_ERROR(RequireNumericTensors(inputs_, "input"));
-  return RequireNumericTensors(outputs_, "output");
+  return nullptr;
 }
 
 TRITONSERVER_Error*
