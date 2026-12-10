@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -49,9 +50,9 @@ ParseTensorGroup(
 {
   common::TritonJson::Value array;
   RETURN_IF_ERROR(model_config.MemberAsArray(group, &array));
-  for (size_t index = 0; index < array.ArraySize(); ++index) {
+  for (size_t i = 0; i < array.ArraySize(); ++i) {
     common::TritonJson::Value tensor;
-    RETURN_IF_ERROR(array.IndexAsObject(index, &tensor));
+    RETURN_IF_ERROR(array.IndexAsObject(i, &tensor));
 
     NamedTensor parsed;
     const char* data_type = nullptr;
@@ -74,6 +75,22 @@ ParseTensorGroup(
       RETURN_IF_ERROR(backend::ParseShape(reshape, "shape", &parsed.shape));
     } else {
       RETURN_IF_ERROR(backend::ParseShape(tensor, "dims", &parsed.shape));
+    }
+
+    // Without allow_ragged_batch, Triton batches only requests whose
+    // dimensions after the batch dimension match.
+    common::TritonJson::Value ragged;
+    bool allow_ragged_batch = false;
+    if (tensor.Find("allow_ragged_batch", &ragged)) {
+      RETURN_IF_ERROR(ragged.AsBool(&allow_ragged_batch));
+    }
+    if (allow_ragged_batch) {
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_UNSUPPORTED,
+          TOSTRING(
+              "model_connect does not support allow_ragged_batch for "
+              << group << " '" << parsed.name << "'")
+              .c_str());
     }
     tensors->push_back(std::move(parsed));
   }
@@ -113,6 +130,34 @@ RequireRankingTensors(
             << "' must be [rows, candidates]: two dims, or one dim when "
                "max_batch_size is greater than 0")
             .c_str());
+  }
+  return nullptr;
+}
+
+// Every input and output holds TYPE_STRING text or TYPE_INT32 token ids. An
+// input holds token ids only where input_token_ids is set.
+TRITONSERVER_Error*
+RequireTextTensors(
+    const std::vector<NamedTensor>& inputs,
+    const std::vector<NamedTensor>& outputs, const bool input_token_ids)
+{
+  const std::tuple<const char*, const std::vector<NamedTensor>*, bool>
+      groups[] = {
+          {"input", &inputs, input_token_ids}, {"output", &outputs, true}};
+  for (const auto& [group, tensors, allow_token_ids] : groups) {
+    for (const NamedTensor& tensor : *tensors) {
+      if (tensor.datatype == TRITONSERVER_TYPE_BYTES ||
+          (allow_token_ids && tensor.datatype == TRITONSERVER_TYPE_INT32)) {
+        continue;
+      }
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_INVALID_ARG,
+          TOSTRING(
+              "model_connect text task "
+              << group << " '" << tensor.name << "' must be TYPE_STRING"
+              << (allow_token_ids ? " or TYPE_INT32" : ""))
+              .c_str());
+    }
   }
   return nullptr;
 }
@@ -188,8 +233,41 @@ ModelState::ValidateTensors()
 {
   RETURN_IF_ERROR(ParseTensorGroup(ModelConfig(), "input", &inputs_));
   RETURN_IF_ERROR(ParseTensorGroup(ModelConfig(), "output", &outputs_));
-  if (TaskKindFor(bundle_task_) == TaskKind::kStructuredRanking) {
-    return RequireRankingTensors(inputs_, outputs_, MaxBatchSize());
+  const TaskKind kind = TaskKindFor(bundle_task_);
+  switch (kind) {
+    case TaskKind::kStructuredRanking:
+      // A batched execute reads each request's batch size from its first
+      // input.
+      if (MaxBatchSize() > 0 && inputs_.empty()) {
+        return TRITONSERVER_ErrorNew(
+            TRITONSERVER_ERROR_INVALID_ARG,
+            "model_connect ranking model with max_batch_size greater than 0 "
+            "requires an input");
+      }
+      RETURN_IF_ERROR(RequireRankingTensors(inputs_, outputs_, MaxBatchSize()));
+      break;
+    case TaskKind::kTextGeneration:
+    case TaskKind::kTextContinuation: {
+      if (inputs_.size() != 1 || outputs_.size() != 1) {
+        return TRITONSERVER_ErrorNew(
+            TRITONSERVER_ERROR_INVALID_ARG,
+            "model_connect text task requires one input and one output");
+      }
+      // text_generation runs one prompt string per request.
+      const bool generation = kind == TaskKind::kTextGeneration;
+      if (generation && MaxBatchSize() > 0) {
+        return TRITONSERVER_ErrorNew(
+            TRITONSERVER_ERROR_INVALID_ARG,
+            TOSTRING(
+                "model_connect task '" << bundle_task_
+                                       << "' requires max_batch_size 0")
+                .c_str());
+      }
+      RETURN_IF_ERROR(RequireTextTensors(inputs_, outputs_, !generation));
+      break;
+    }
+    default:
+      break;
   }
   return nullptr;
 }
@@ -207,13 +285,13 @@ ModelState::ValidateModelConfig()
     }
   }
 
+  // Validate bundle path
   if (!bundle_name.empty() && bundle_name.front() == '/') {
     bundle_path_ = bundle_name;
   } else {
     bundle_path_ =
         JoinPath({RepositoryPath(), std::to_string(Version()), bundle_name});
   }
-
   std::error_code exists_error;
   if (!std::filesystem::is_regular_file(bundle_path_, exists_error)) {
     return TRITONSERVER_ErrorNew(
@@ -223,6 +301,7 @@ ModelState::ValidateModelConfig()
             .c_str());
   }
 
+  // Validate bundle task
   RETURN_IF_ERROR(ReadBundleTask(bundle_path_, &bundle_task_, &bundle_family_));
   if (TaskKindFor(bundle_task_) == TaskKind::kUnsupported) {
     return TRITONSERVER_ErrorNew(
@@ -231,7 +310,21 @@ ModelState::ValidateModelConfig()
          "' is not supported")
             .c_str());
   }
+
+  // Validate parameters
   RETURN_IF_ERROR(ParseParameters());
+  // text_continuation's model_load does not accept either cache budget.
+  if (TaskKindFor(bundle_task_) == TaskKind::kTextContinuation &&
+      (params.kv_cache_size_bytes != 0 || params.kv_cache_memory_ratio != 0)) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_UNSUPPORTED,
+        TOSTRING(
+            "model_connect task '"
+            << bundle_task_
+            << "' does not accept 'kv_cache_size_bytes' or "
+               "'kv_cache_memory_ratio'")
+            .c_str());
+  }
   return ValidateTensors();
 }
 
