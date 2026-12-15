@@ -223,7 +223,8 @@ ModelInstanceState::Create(
 ModelInstanceState::ModelInstanceState(
     ModelState* model_state, TRITONBACKEND_ModelInstance* triton_model_instance)
     : TensorRTModelInstance(model_state, triton_model_instance),
-      total_io_tensors_(0), uses_implicit_state_(false),
+      total_io_tensors_(0), input_staging_(model_state->TritonMemoryManager()),
+      uses_implicit_state_(false),
       model_state_(model_state)
 {
   // 'coalesce_request_input_' is set at backend level
@@ -303,6 +304,9 @@ ModelInstanceState::ModelInstanceState(
 ModelInstanceState::~ModelInstanceState()
 {
   cudaSetDevice(Rank0Device());
+  LOG_IF_ERROR(
+      input_staging_.Release(input_copy_stream_),
+      "releasing pinned input buffer");
 #ifdef TRITON_ENABLE_TRT_MULTI_DEVICE
   if (md_enabled_) {
     DestroyMultiDevice();
@@ -1013,6 +1017,11 @@ ModelInstanceState::Run(
       input_copy_stream_, events_[next_set_].input_ready_,
       prev_input_ready_event, model_state_->GatherKernelBufferThreshold(),
       HostPolicyName().c_str(), zero_copy_support_, coalesce_request_input_));
+  BackendInputCollector::PinnedInputStaging* staging = nullptr;
+  FAIL_ALL_AND_RETURN_IF_ERROR(
+      payload_->requests_, payload_->request_count_, payload_->responses_,
+      input_staging_.BeginExecution(input_copy_stream_, &staging),
+      "failed to check pinned input buffer availability");
   // For each input, concatenate input values from each request into
   // the corresponding binding.
   for (int io_index = 0; io_index < total_io_tensors_; ++io_index) {
@@ -1170,7 +1179,7 @@ ModelInstanceState::Run(
       payload_->collector_->ProcessTensor(
           name.c_str(), static_cast<char*>(io_binding_info.GetBuffer()),
           total_byte_size, io_binding_info.GetMemoryType(),
-          io_binding_info.GetMemoryTypeId());
+          io_binding_info.GetMemoryTypeId(), staging);
     } else {
       TRITONBACKEND_Input* repr_input;
       FAIL_ALL_AND_RETURN_IF_ERROR(
@@ -1259,7 +1268,7 @@ ModelInstanceState::Run(
       payload_->collector_->ProcessTensor(
           name.c_str(), static_cast<char*>(io_binding_info.GetBuffer()),
           total_byte_size, io_binding_info.GetMemoryType(),
-          io_binding_info.GetMemoryTypeId());
+          io_binding_info.GetMemoryTypeId(), staging);
     }
   }
   payload_->collector_->Finalize();
@@ -2415,6 +2424,21 @@ ModelInstanceState::InitIOBindingBuffers()
   RETURN_IF_ERROR(
       model_state_->ModelConfig().MemberAsArray("output", &config_outputs));
 
+  const bool staging_supported =
+      model_state_->EnablePinnedInput() && !zero_copy_support_ &&
+      !model_state_->EnableMultiDevice() &&
+      (common::AsyncWorkQueue::WorkerCount() <= 1);
+  size_t staging_capacity = 0;
+  if (staging_supported) {
+    const auto& mode = model_state_->GetPinnedInputBufferConfig().mode;
+    size_staging_from_profiles_ =
+        std::holds_alternative<PinnedInputBufferConfig::Auto>(mode);
+    if (const auto* fixed =
+            std::get_if<PinnedInputBufferConfig::Fixed>(&mode)) {
+      staging_capacity = fixed->bytes;
+    }
+  }
+
   // Initialize the inputs and outputs. Make sure the model matches
   // what is in the configuration. Allocate memory for the maximum
   // possible batch size: min(engine maximum, config maximum)
@@ -2446,6 +2470,14 @@ ModelInstanceState::InitIOBindingBuffers()
           "all input shape tensors");
     }
   }
+
+  if (size_staging_from_profiles_) {
+    for (const auto& profile : trt_contexts_) {
+      staging_capacity =
+          std::max(staging_capacity, profile.second.pinned_input_bytes_);
+    }
+  }
+  input_staging_.SetCapacity(staging_capacity);
 
   // Batch output must be processed before other outputs and sequence state
   // should be processed at the end.
@@ -3186,7 +3218,7 @@ ModelInstanceState::InitializeExecuteInputBinding(
       RETURN_IF_ERROR(GetByteSize(dt, maximum_dims, &byte_size));
     }
 
-    if (byte_size == -1) {
+    if (byte_size < 0) {
       return TRITONSERVER_ErrorNew(
           TRITONSERVER_ERROR_INTERNAL,
           (std::string("unable to calculate size for input '") + input_name +
@@ -3194,6 +3226,11 @@ ModelInstanceState::InitializeExecuteInputBinding(
               .c_str());
     }
     max_byte_size = std::max(max_byte_size, byte_size);
+    if (size_staging_from_profiles_ && (next_buffer_binding_set_ == 0) &&
+        (io_binding_info.GetBatchInput() == nullptr)) {
+      RETURN_IF_ERROR(PinnedInputBuffer::AddToProfileSize(
+          byte_size, &context.pinned_input_bytes_));
+    }
   }
 
   // Allocate CUDA memory. Use cudaHostAlloc if zero copy supported.

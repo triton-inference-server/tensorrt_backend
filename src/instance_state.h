@@ -34,6 +34,7 @@
 
 #include "io_binding_info.h"
 #include "model_state.h"
+#include "pinned_input_buffer.h"
 #include "shape_tensor.h"
 #include "tensorrt_model_instance.h"
 #include "triton/backend/backend_input_collector.h"
@@ -99,6 +100,7 @@ struct TensorRTContext {
   }
   std::string profile_name_;
   int profile_idx_;
+  size_t pinned_input_bytes_{0};
   std::shared_ptr<nvinfer1::IExecutionContext> context_{nullptr};
 
   // Struct that holds cudaGraphExec_t and the dimensions of the
@@ -427,6 +429,8 @@ class ModelInstanceState : public TensorRTModelInstance {
 
   // Additional CUDA streams to overlap copy and execution.
   cudaStream_t input_copy_stream_{};
+  PinnedInputBuffer input_staging_;
+  bool size_staging_from_profiles_{false};
   cudaStream_t output_copy_stream_{};
   int num_copy_streams_{0};
 
