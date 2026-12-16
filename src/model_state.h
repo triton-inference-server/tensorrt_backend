@@ -28,6 +28,8 @@
 
 #include <NvInfer.h>
 
+#include <variant>
+
 #include "logging.h"
 #include "tensorrt_model.h"
 #include "tensorrt_model_instance.h"
@@ -45,6 +47,16 @@ class ExecutionArbitrator {
   virtual std::pair<ModelInstanceState*, Semaphore*> ExecutionState(
       const int device_id, ModelInstanceState* instance) = 0;
   virtual ~ExecutionArbitrator(){};
+};
+
+struct PinnedInputBufferConfig {
+  struct Disabled {};
+  struct Fixed {
+    size_t bytes;
+  };
+  struct Auto {};
+
+  std::variant<Disabled, Fixed, Auto> mode{Disabled{}};
 };
 
 //
@@ -87,6 +99,11 @@ class ModelState : public TensorRTModel {
   }
 
   TensorRTLogger& GetTensorRTLogger() { return tensorrt_logger_; }
+
+  const PinnedInputBufferConfig& GetPinnedInputBufferConfig() const
+  {
+    return pinned_input_buffer_config_;
+  }
 
   nvinfer1::ExecutionContextAllocationStrategy AllocationStrategy() const
   {
@@ -145,6 +162,7 @@ class ModelState : public TensorRTModel {
                                    std::shared_ptr<nvinfer1::ICudaEngine>>>
       device_engines_;
   bool engine_sharing_;
+  PinnedInputBufferConfig pinned_input_buffer_config_;
 
   std::unique_ptr<ExecutionArbitrator> execution_arbitrator_;
 

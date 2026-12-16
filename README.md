@@ -1,5 +1,5 @@
 <!--
-# Copyright 2021-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -120,3 +120,30 @@ parameters: {
   }
 }
 ```
+
+### instance_pinned_input_buffer_reuse
+
+Each instance can retain a buffer from Triton's pinned host memory pool for
+staging pageable CPU inputs before copying them to the GPU. Models with many
+small CPU inputs can use this to reduce pinned-memory allocation overhead.
+
+```
+parameters {
+  key: "instance_pinned_input_buffer_reuse"
+  value: {
+    string_value: "auto"
+  }
+}
+```
+
+The default is `"0"`, which disables reuse. With `"auto"`, the backend totals
+the maximum input sizes within each selected TensorRT optimization profile and
+uses the largest total. A positive integer byte count can be specified to manually
+set the buffer size per instance (for e.g., `"512"`). The buffer is reserved on
+the first eligible transfer and released on model unload. If a previous copy is
+still pending or a transfer does not fit, the collector proceeds without this
+optimization.
+
+This buffer is reserved for each instance from the server's
+`--pinned-memory-pool-byte-size`. Pinned host memory for copying inputs must be
+enabled on this model using `optimization.input_pinned_memory.enable`.

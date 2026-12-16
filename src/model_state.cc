@@ -27,6 +27,7 @@
 #include "model_state.h"
 
 #include <algorithm>
+#include <charconv>
 #include <sstream>
 #include <string>
 
@@ -296,6 +297,30 @@ ModelState::ParseParameters()
   triton::common::TritonJson::Value params;
   bool status = ModelConfig().Find("parameters", &params);
   if (status) {
+    constexpr char reuse_key[] = "instance_pinned_input_buffer_reuse";
+    if (params.Find(reuse_key)) {
+      std::string value;
+      RETURN_IF_ERROR(GetParameterValue(params, reuse_key, &value));
+      if (value == "auto") {
+        pinned_input_buffer_config_.mode = PinnedInputBufferConfig::Auto{};
+      } else {
+        size_t bytes;
+        const char* end = value.data() + value.size();
+        const auto result = std::from_chars(value.data(), end, bytes);
+        RETURN_ERROR_IF_FALSE(
+            (result.ec == std::errc{}) && (result.ptr == end),
+            TRITONSERVER_ERROR_INVALID_ARG,
+            std::string(reuse_key) +
+                " must be 'auto' or a nonnegative byte count");
+        if (bytes == 0) {
+          pinned_input_buffer_config_.mode =
+              PinnedInputBufferConfig::Disabled{};
+        } else {
+          pinned_input_buffer_config_.mode =
+              PinnedInputBufferConfig::Fixed{bytes};
+        }
+      }
+    }
     // If 'execution_context_allocation_strategy' is not present in
     // 'parameters', will use the default strategy "STATIC".
     std::string alloc_strategy;
