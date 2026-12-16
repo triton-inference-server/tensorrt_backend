@@ -96,7 +96,8 @@ class PinnedInputBuffer final
         return TRITONSERVER_ErrorNew(
             TRITONSERVER_ERROR_INTERNAL,
             (std::string("retaining pinned input allocation after input stream "
-                         "synchronization failed: ") + cudaGetErrorString(err))
+                         "synchronization failed: ") +
+             cudaGetErrorString(err))
                 .c_str());
       }
       memory_.reset();
@@ -122,14 +123,14 @@ class PinnedInputBuffer final
     if (!memory_) {
       BackendMemory* memory;
       auto* err = BackendMemory::Create(
-          manager_, BackendMemory::AllocationType::CPU_PINNED_POOL, 0, capacity_,
-          &memory);
+          manager_, BackendMemory::AllocationType::CPU_PINNED_POOL, 0,
+          capacity_, &memory);
       if (err != nullptr) {
         LOG_MESSAGE(
             TRITONSERVER_LOG_WARN,
             ("Disabling pinned input buffer reuse for this instance after a " +
-             std::to_string(capacity_) + "-byte pool reservation failed: " +
-             TRITONSERVER_ErrorMessage(err))
+             std::to_string(capacity_) +
+             "-byte pool reservation failed: " + TRITONSERVER_ErrorMessage(err))
                 .c_str());
         TRITONSERVER_ErrorDelete(err);
         capacity_ = 0;

@@ -224,8 +224,7 @@ ModelInstanceState::ModelInstanceState(
     ModelState* model_state, TRITONBACKEND_ModelInstance* triton_model_instance)
     : TensorRTModelInstance(model_state, triton_model_instance),
       total_io_tensors_(0), input_staging_(model_state->TritonMemoryManager()),
-      uses_implicit_state_(false),
-      model_state_(model_state)
+      uses_implicit_state_(false), model_state_(model_state)
 {
   // 'coalesce_request_input_' is set at backend level
   {
@@ -2424,10 +2423,10 @@ ModelInstanceState::InitIOBindingBuffers()
   RETURN_IF_ERROR(
       model_state_->ModelConfig().MemberAsArray("output", &config_outputs));
 
-  const bool staging_supported =
-      model_state_->EnablePinnedInput() && !zero_copy_support_ &&
-      !model_state_->EnableMultiDevice() &&
-      (common::AsyncWorkQueue::WorkerCount() <= 1);
+  const bool staging_supported = model_state_->EnablePinnedInput() &&
+                                 !zero_copy_support_ &&
+                                 !model_state_->EnableMultiDevice() &&
+                                 (common::AsyncWorkQueue::WorkerCount() <= 1);
   size_t staging_capacity = 0;
   if (staging_supported) {
     const auto& mode = model_state_->GetPinnedInputBufferConfig().mode;

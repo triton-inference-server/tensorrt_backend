@@ -313,7 +313,8 @@ ModelState::ParseParameters()
             std::string(reuse_key) +
                 " must be 'auto' or a nonnegative byte count");
         if (bytes == 0) {
-          pinned_input_buffer_config_.mode = PinnedInputBufferConfig::Disabled{};
+          pinned_input_buffer_config_.mode =
+              PinnedInputBufferConfig::Disabled{};
         } else {
           pinned_input_buffer_config_.mode =
               PinnedInputBufferConfig::Fixed{bytes};
