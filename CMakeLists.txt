@@ -45,7 +45,7 @@ set(TRITON_BACKEND_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server
 set(TRITON_CORE_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/core repo.")
 set(TRITON_COMMON_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/common repo.")
 set(TRITON_THIRD_PARTY_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/third_party repo.")
-set(TRT_MODEL_CONNECT_REPO_TAG "main" CACHE STRING "TensorRT Model Connect tag or branch to build the SDK from")
+set(TRT_MODEL_CONNECT_REPO_TAG "rel-0.1.0" CACHE STRING "TensorRT Model Connect tag or branch to build the SDK from")
 set(TRT_MODEL_CONNECT_REPO "https://github.com/NVIDIA/TensorRT-Model-Connect.git" CACHE STRING "TensorRT Model Connect repository to build the SDK from")
 # The model families that implement structured_ranking, text_continuation, or
 # text_generation, the tasks the backend serves: those with a class in
