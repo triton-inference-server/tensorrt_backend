@@ -288,8 +288,9 @@ endif()
 # loads model families from the directory of libtrtmc_runtime.so.
 include(ExternalProject)
 
-# third_party's nlohmann-json target provides the nlohmann_json, 3.11 or newer,
-# that the SDK requires.
+# third_party's nlohmann-json target builds the nlohmann_json that the SDK
+# requires. trtmc-sdk-build below depends on that target and points the SDK's
+# nlohmann_json_DIR at its install under TRITON_THIRD_PARTY_INSTALL_PREFIX.
 set(TRITON_THIRD_PARTY_INSTALL_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/third-party" CACHE STRING "Location of third-party build")
 FetchContent_Declare(
   repo-third-party
@@ -331,26 +332,23 @@ ExternalProject_Add(
   # CMAKE_ARGS would split the list at its semicolons.
   CMAKE_CACHE_ARGS
     -DTRTMC_BUILD_FAMILIES:STRING=${TRT_MODEL_CONNECT_FAMILIES}
-  BUILD_BYPRODUCTS ${TRTMC_C_LIBRARY} ${TRTMC_RUNTIME_LIBRARY}
+  INSTALL_BYPRODUCTS ${TRTMC_C_LIBRARY} ${TRTMC_RUNTIME_LIBRARY}
   DEPENDS nlohmann-json
+)
+# The SDK's install step only adds files, so TRTMC_SDK_DIR is emptied before it
+# runs and then holds only the families this build selected.
+ExternalProject_Add_Step(
+  trtmc-sdk-build clean-install
+  COMMAND ${CMAKE_COMMAND} -E remove_directory <INSTALL_DIR>
+  DEPENDEES build
+  DEPENDERS install
 )
 add_dependencies(triton-tensorrt-backend trtmc-sdk-build)
 
-# Families are installed by name because TRTMC_SDK_DIR keeps the families that
-# earlier builds selected.
-list(TRANSFORM TRT_MODEL_CONNECT_FAMILIES
-  PREPEND ${TRTMC_SDK_DIR}/lib/libtrtmc_model_
-  OUTPUT_VARIABLE TRTMC_FAMILY_LIBRARIES)
-list(TRANSFORM TRTMC_FAMILY_LIBRARIES APPEND .so)
 install(
   DIRECTORY ${TRTMC_SDK_DIR}/lib/
   DESTINATION ${TRITON_TENSORRT_BACKEND_INSTALLDIR}
   FILES_MATCHING PATTERN "libtrtmc_*.so*"
-  PATTERN "libtrtmc_model_*" EXCLUDE
-)
-install(
-  FILES ${TRTMC_FAMILY_LIBRARIES}
-  DESTINATION ${TRITON_TENSORRT_BACKEND_INSTALLDIR}
 )
 message(STATUS "TensorRT Model Connect: ${TRTMC_C_LIBRARY}")
 # The headers come from the SDK's install tree, so they match the libraries.
