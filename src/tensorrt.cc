@@ -115,8 +115,9 @@ GetModelConfigPlatform(
 /// operation.
 TRITONSERVER_Error*
 GetModelInfo(
-    TRITONBACKEND_Model* model, std::string& model_name, uint64_t model_version,
-    TRITONBACKEND_ArtifactType& artifact_type, bool& is_trtmc)
+    TRITONBACKEND_Model* model, std::string& model_name,
+    uint64_t& model_version, TRITONBACKEND_ArtifactType& artifact_type,
+    bool& is_trtmc)
 {
   const char* cname;
   RETURN_IF_ERROR(TRITONBACKEND_ModelName(model, &cname));
