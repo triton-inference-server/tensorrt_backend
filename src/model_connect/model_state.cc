@@ -98,38 +98,38 @@ ParseTensorGroup(
 }
 
 // structured_ranking reads TYPE_FP32, TYPE_INT32, and TYPE_INT64 features and
-// returns one TYPE_FP32 score matrix, [rows, candidates]. With batching, the
-// batch dimension is the rows.
+// returns named outputs of the same types. The bundle defines which outputs it
+// returns and their shapes, so those are checked against each result. With
+// batching, the batch dimension is the rows.
 TRITONSERVER_Error*
 RequireRankingTensors(
     const std::vector<NamedTensor>& inputs,
-    const std::vector<NamedTensor>& outputs, const int max_batch_size)
+    const std::vector<NamedTensor>& outputs)
 {
-  for (const NamedTensor& input : inputs) {
-    uint32_t type = 0;
-    if (!RankingFeatureType(input.datatype, &type)) {
+  const std::pair<const char*, const std::vector<NamedTensor>*> groups[] = {
+      {"input", &inputs}, {"output", &outputs}};
+  for (const auto& [group, tensors] : groups) {
+    // The SDK rejects a run without features, and a batched execute reads
+    // each request's batch size from its first input. A model without outputs
+    // would send empty responses.
+    if (tensors->empty()) {
       return TRITONSERVER_ErrorNew(
           TRITONSERVER_ERROR_INVALID_ARG,
-          TOSTRING(
-              "model_connect input '"
-              << input.name << "' must be TYPE_FP32, TYPE_INT32, or TYPE_INT64")
+          TOSTRING("model_connect structured_ranking requires an " << group)
               .c_str());
     }
-  }
-  if (outputs.size() != 1 || outputs[0].datatype != TRITONSERVER_TYPE_FP32) {
-    return TRITONSERVER_ErrorNew(
-        TRITONSERVER_ERROR_INVALID_ARG,
-        "model_connect structured_ranking requires one TYPE_FP32 output");
-  }
-  if (outputs[0].shape.size() + (max_batch_size > 0 ? 1 : 0) != 2) {
-    return TRITONSERVER_ErrorNew(
-        TRITONSERVER_ERROR_INVALID_ARG,
-        TOSTRING(
-            "model_connect structured_ranking output '"
-            << outputs[0].name
-            << "' must be [rows, candidates]: two dims, or one dim when "
-               "max_batch_size is greater than 0")
-            .c_str());
+    for (const NamedTensor& tensor : *tensors) {
+      uint32_t type = 0;
+      if (!RankingTensorType(tensor.datatype, &type)) {
+        return TRITONSERVER_ErrorNew(
+            TRITONSERVER_ERROR_INVALID_ARG,
+            TOSTRING(
+                "model_connect " << group << " '" << tensor.name
+                                 << "' must be TYPE_FP32, TYPE_INT32, or "
+                                    "TYPE_INT64")
+                .c_str());
+      }
+    }
   }
   return nullptr;
 }
@@ -236,15 +236,7 @@ ModelState::ValidateTensors()
   const TaskKind kind = TaskKindFor(bundle_task_);
   switch (kind) {
     case TaskKind::kStructuredRanking:
-      // A batched execute reads each request's batch size from its first
-      // input.
-      if (MaxBatchSize() > 0 && inputs_.empty()) {
-        return TRITONSERVER_ErrorNew(
-            TRITONSERVER_ERROR_INVALID_ARG,
-            "model_connect ranking model with max_batch_size greater than 0 "
-            "requires an input");
-      }
-      RETURN_IF_ERROR(RequireRankingTensors(inputs_, outputs_, MaxBatchSize()));
+      RETURN_IF_ERROR(RequireRankingTensors(inputs_, outputs_));
       break;
     case TaskKind::kTextGeneration:
     case TaskKind::kTextContinuation: {

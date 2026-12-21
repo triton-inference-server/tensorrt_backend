@@ -36,12 +36,14 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "model_connect/scoped_defer.hh"
 #include "model_connect/trtmc_utils.hh"
+#include "tensorrt.hh"
 #include "triton/backend/backend_common.h"
 #include "triton/backend/backend_input_collector.h"
 #include "triton/backend/backend_output_responder.h"
@@ -86,9 +88,58 @@ AppendToBatch(
   return nullptr;
 }
 
-// One run call. The features borrow the host inputs, and the output borrows
-// the result's score matrix, which keep releases after the response write
-// finishes.
+// Checks each response output against the configured output at the same index:
+// its data type, and its shape, where -1 in the configuration matches any
+// extent. With batching, rows is the batch size and leads every shape.
+// Without batching, rows is 0.
+TRITONSERVER_Error*
+ValidateOutputs(
+    const std::vector<NamedTensor>& config_outputs,
+    const std::vector<NamedTensor>& response_outputs, const int64_t rows)
+{
+  for (size_t output_index = 0; output_index < response_outputs.size();
+       ++output_index) {
+    const NamedTensor& config_output = config_outputs[output_index];
+    const NamedTensor& response_output = response_outputs[output_index];
+    if (response_output.datatype != config_output.datatype) {
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_INTERNAL,
+          TOSTRING(
+              "model_connect output '"
+              << config_output.name << "' is TYPE_"
+              << TRITONSERVER_DataTypeString(response_output.datatype)
+              << ", expected TYPE_"
+              << TRITONSERVER_DataTypeString(config_output.datatype))
+              .c_str());
+    }
+    std::vector<int64_t> expected_shape = config_output.shape;
+    if (rows > 0) {
+      expected_shape.insert(expected_shape.begin(), rows);
+    }
+    bool shape_matches = response_output.shape.size() == expected_shape.size();
+    for (size_t axis = 0; shape_matches && axis < expected_shape.size();
+         ++axis) {
+      shape_matches = expected_shape[axis] == -1 ||
+                      expected_shape[axis] == response_output.shape[axis];
+    }
+    if (!shape_matches) {
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_INTERNAL,
+          TOSTRING(
+              "model_connect output '"
+              << config_output.name << "' has shape "
+              << backend::ShapeToString(response_output.shape) << ", expected "
+              << backend::ShapeToString(expected_shape))
+              .c_str());
+    }
+  }
+  return nullptr;
+}
+
+// One run call. The features borrow the host inputs. Each configured output
+// borrows the result's tensor of the same name, which keep releases after the
+// response write finishes. Result tensors the configuration does not name are
+// left out. With batching, every output leads with the rows of the inputs.
 TRITONSERVER_Error*
 RunRankingTask(
     const trtmc_core_api_v1* trtmc, trtmc_model* model,
@@ -101,7 +152,7 @@ RunRankingTask(
     trtmc_ranking_feature_v1& feature = features.emplace_back();
     feature.name = {input.name.data(), input.name.size()};
     // ValidateInput accepted this datatype.
-    RankingFeatureType(input.datatype, &feature.type);
+    RankingTensorType(input.datatype, &feature.type);
     feature.shape = input.shape.data();
     feature.rank = input.shape.size();
     feature.data = input.bytes.data();
@@ -117,19 +168,42 @@ RunRankingTask(
     }
   });
 
-  trtmc_candidate_scores_view_v1 view{};
-  RETURN_IF_TRTMC_ERROR(trtmc, ranking->result_view, raw, &view);
-  // ModelState requires exactly one TYPE_FP32 output.
-  NamedTensor& output = outputs->emplace_back();
-  output.name = model_state->Outputs()[0].name;
-  output.datatype = TRITONSERVER_TYPE_FP32;
-  output.shape = {
-      static_cast<int64_t>(view.scores.rows),
-      static_cast<int64_t>(view.scores.columns)};
-  output.external = view.scores.data;
-  output.external_size = view.scores.count * sizeof(float);
-  output.external_keep = std::move(keep);
-  return nullptr;
+  trtmc_structured_ranking_result_view_v1 result_view{};
+  RETURN_IF_TRTMC_ERROR(trtmc, ranking->result_view, raw, &result_view);
+  for (const NamedTensor& config_output : model_state->Outputs()) {
+    const trtmc_ranking_output_v1* result_output = nullptr;
+    for (uint64_t result_index = 0; result_index < result_view.output_count;
+         ++result_index) {
+      const trtmc_string_view& result_name =
+          result_view.outputs[result_index].name;
+      if (std::string_view(result_name.data, result_name.size) ==
+          config_output.name) {
+        result_output = &result_view.outputs[result_index];
+        break;
+      }
+    }
+    if (result_output == nullptr) {
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_INTERNAL,
+          TOSTRING(
+              "model_connect bundle did not return output '"
+              << config_output.name << "'")
+              .c_str());
+    }
+
+    NamedTensor& response_output = outputs->emplace_back();
+    response_output.name = config_output.name;
+    response_output.datatype = RankingTensorDataType(result_output->type);
+    response_output.shape.assign(
+        result_output->shape, result_output->shape + result_output->rank);
+    response_output.external = result_output->data;
+    response_output.external_size = result_output->byte_size;
+    response_output.external_keep = keep;
+  }
+  // ModelState requires an input.
+  const int64_t rows =
+      model_state->MaxBatchSize() > 0 ? inputs.front().shape[0] : 0;
+  return ValidateOutputs(model_state->Outputs(), *outputs, rows);
 }
 
 }  // namespace
@@ -238,7 +312,7 @@ RankingInstanceState::ValidateInput(
     const uint32_t dims) const
 {
   uint32_t type = 0;
-  if (!RankingFeatureType(datatype, &type)) {
+  if (!RankingTensorType(datatype, &type)) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INTERNAL,
         (std::string("unexpected datatype TYPE_") +
@@ -319,7 +393,6 @@ RankingInstanceState::Execute(
   }
   const uint32_t batch_request_count =
       static_cast<uint32_t>(batch_requests.size());
-  const int64_t total_batch_size = batch_inputs.front().shape[0];
 
   cudaStream_t copy_stream = nullptr;
   BackendInputCollector collector(
@@ -339,20 +412,13 @@ RankingInstanceState::Execute(
         std::string("failed to synchronize model_connect copy"));
   }
 
-  // The score matrix borrows the run result, which outputs holds until the
-  // responder has copied it.
+  // The outputs borrow the run result, which outputs holds until the
+  // responder has copied it. Each output leads with the batch rows.
   std::vector<NamedTensor> outputs;
   SET_TIMESTAMP(compute_start_ns_);
   RETURN_IF_ERROR(RunRankingTask(
       trtmc_, model_, ranking_, model_state_, batch_inputs, &outputs));
   SET_TIMESTAMP(compute_end_ns_);
-  for (const NamedTensor& output : outputs) {
-    if (output.shape.empty() || output.shape[0] != total_batch_size) {
-      return TRITONSERVER_ErrorNew(
-          TRITONSERVER_ERROR_INTERNAL,
-          "model_connect ranking output batch does not match the requests");
-    }
-  }
   for (uint32_t r = 0; r < batch_request_count; ++r) {
     if (batch_responses[r] == nullptr) {
       continue;

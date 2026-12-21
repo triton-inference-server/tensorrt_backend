@@ -129,9 +129,10 @@ TaskKindFor(const std::string& task)
   }
 }
 
-// The structured_ranking feature types: TYPE_FP32, TYPE_INT32, and TYPE_INT64.
+// The structured_ranking feature and output types: TYPE_FP32, TYPE_INT32, and
+// TYPE_INT64.
 inline bool
-RankingFeatureType(TRITONSERVER_DataType triton_type, uint32_t* type)
+RankingTensorType(TRITONSERVER_DataType triton_type, uint32_t* type)
 {
   switch (triton_type) {
     case TRITONSERVER_TYPE_FP32:
@@ -145,6 +146,23 @@ RankingFeatureType(TRITONSERVER_DataType triton_type, uint32_t* type)
       return true;
     default:
       return false;
+  }
+}
+
+// The Triton data type of a structured_ranking type, or
+// TRITONSERVER_TYPE_INVALID.
+inline TRITONSERVER_DataType
+RankingTensorDataType(const uint32_t type)
+{
+  switch (type) {
+    case TRTMC_RANKING_FLOAT32:
+      return TRITONSERVER_TYPE_FP32;
+    case TRTMC_RANKING_INT32:
+      return TRITONSERVER_TYPE_INT32;
+    case TRTMC_RANKING_INT64:
+      return TRITONSERVER_TYPE_INT64;
+    default:
+      return TRITONSERVER_TYPE_INVALID;
   }
 }
 
