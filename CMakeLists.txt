@@ -45,7 +45,7 @@ set(TRITON_BACKEND_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server
 set(TRITON_CORE_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/core repo.")
 set(TRITON_COMMON_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/common repo.")
 set(TRITON_THIRD_PARTY_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/third_party repo.")
-set(TRT_MODEL_CONNECT_REPO_TAG "rel-0.1.0" CACHE STRING "TensorRT Model Connect tag or branch to build the SDK from")
+set(TRT_MODEL_CONNECT_REPO_TAG "rel-0.1.1" CACHE STRING "TensorRT Model Connect tag or branch to build the SDK from")
 set(TRT_MODEL_CONNECT_REPO "https://github.com/NVIDIA/TensorRT-Model-Connect.git" CACHE STRING "TensorRT Model Connect repository to build the SDK from")
 # The model families that implement structured_ranking, text_continuation, or
 # text_generation, the tasks the backend serves: those with a class in
@@ -57,8 +57,8 @@ set(TRT_MODEL_CONNECT_FAMILIES
   deepseek_ocr deepseek_v2 elf_flow ernie4_5_moe falcon flint gemma glm glm4
   gpt2 gpt_bigcode gpt_neo gpt_neox gpt_oss granite granitemoe hstu hunyuan
   internlm internvl k2_horizon k2_horizon_uno kimi_linear kolibri1 laguna
-  lance lfm2 lfm2_moe lfm3 llama llava locateanything m2m_100 mamba marian
-  mellum minicpmv4_6 minimax_m2 mistral mixtral molmo2 mpt mt5 muse_glimmer
+  lance lfm2 lfm2_moe lfm3 llama llava locateanything mamba mellum
+  minicpmv4_6 minimax_m2 mistral mixtral molmo2 mpt muse_glimmer
   nemotron nemotron_bolt nemotron_h nemotron_labs_diffusion nemotron_omni
   olmo olmo2 olmo3 openai_gpt opt pegasus phi phi4_multimodal phi_moe qwen
   qwen2_5_omni qwen3_5 qwen3_5_moe qwen3_8 qwen3_8_flash_next qwen3_omni
