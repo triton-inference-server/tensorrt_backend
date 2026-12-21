@@ -1,4 +1,4 @@
-# Copyright 2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -30,6 +30,8 @@
 skip = "./.git,./.github"
 # ignore short words, and typename parameters like OffsetT
 ignore-regex = "\\b(.{1,4}|[A-Z]\\w*T)\\b"
+# DEPENDEES is an ExternalProject_Add_Step keyword, not a misspelling
+ignore-words-list = "dependees"
 # use the 'clear' dictionary for unambiguous spelling mistakes
 builtin = "clear"
 # disable warnings about binary files and wrong encoding
