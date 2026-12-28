@@ -286,6 +286,11 @@ endif()
 # Use an installed copy if there is one. Otherwise fetch it here, because
 # third_party builds its copy only at build time, which is too late for the SDK.
 # OVERRIDE_FIND_PACKAGE makes the SDK's find_package() use the fetched copy.
+#
+# TODO: Remove this nlohmann_json block once
+# https://github.com/NVIDIA/TensorRT-Model-Connect/pull/4391 is merged and
+# TRT_MODEL_CONNECT_REPO_TAG points to a release that includes it. The SDK then
+# fetches nlohmann_json itself.
 find_package(nlohmann_json 3.11 QUIET)
 if(nlohmann_json_FOUND)
   message(STATUS "Using installed nlohmann_json ${nlohmann_json_VERSION}: ${nlohmann_json_DIR}")
