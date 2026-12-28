@@ -46,7 +46,6 @@ set(TRITON_CORE_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/co
 set(TRITON_COMMON_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/common repo.")
 set(TRT_MODEL_CONNECT_REPO_TAG "rel-0.1.1" CACHE STRING "TensorRT Model Connect tag or branch to build the SDK from")
 set(TRT_MODEL_CONNECT_REPO "https://github.com/NVIDIA/TensorRT-Model-Connect.git" CACHE STRING "TensorRT Model Connect repository to build the SDK from")
-set(NLOHMANN_JSON_REPO "https://github.com/nlohmann/json.git" CACHE STRING "nlohmann-json repository to build the SDK against")
 # The model families that implement structured_ranking, text_continuation, or
 # text_generation, the tasks the backend serves: those with a class in
 # families/<family>/runtime that derives from IStructuredRanking,
@@ -123,12 +122,6 @@ FetchContent_MakeAvailable(repo-common repo-core repo-backend)
 if(${TRITON_ENABLE_GPU})
   find_package(CUDAToolkit REQUIRED)
   message(STATUS "Using CUDA ${CUDAToolkit_VERSION}")
-  if (WIN32)
-    set(CUDA_NVCC_FLAGS -std=c++17)
-  else ()
-    set(CUDA_NVCC_FLAGS -std=c++11)
-  endif ()
-
   if(NOT DEFINED CUDAToolkit_VERSION)
     message( FATAL_ERROR "Unable to determine CUDAToolkit_VERSION, CMake will exit." )
   endif()
@@ -288,35 +281,39 @@ endif()
 # backend library. The SDK loads model families from the directory of
 # libtrtmc_runtime.so.
 
-# The SDK calls find_package(nlohmann_json) while it configures, so the package
-# has to exist by then. OVERRIDE_FIND_PACKAGE points that call at this copy.
-# Keep the tag in step with nlohmann-json in triton-inference-server/third_party.
-FetchContent_Declare(
-  nlohmann_json
-  GIT_REPOSITORY ${NLOHMANN_JSON_REPO}
-  GIT_TAG v3.11.3
-  GIT_SHALLOW ON
-  EXCLUDE_FROM_ALL
-  OVERRIDE_FIND_PACKAGE
-)
+# The SDK requires nlohmann_json 3.11 or newer while it configures:
+# https://github.com/NVIDIA/TensorRT-Model-Connect/blob/main/CMakeLists.txt#L21
+# Use an installed copy if there is one. Otherwise fetch it here, because
+# third_party builds its copy only at build time, which is too late for the SDK.
+# OVERRIDE_FIND_PACKAGE makes the SDK's find_package() use the fetched copy.
+find_package(nlohmann_json 3.11 QUIET)
+if(nlohmann_json_FOUND)
+  message(STATUS "Using installed nlohmann_json ${nlohmann_json_VERSION}: ${nlohmann_json_DIR}")
+else()
+  FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.11.3
+    GIT_SHALLOW ON
+    EXCLUDE_FROM_ALL
+    OVERRIDE_FIND_PACKAGE
+  )
+endif()
 
 # The SDK builds against the same TensorRT headers and library as the backend.
 # The RHEL manylinux image installs TensorRT into the CUDA toolkit's include directory.
-find_path(NVINFER_INCLUDE_DIR
+find_path(TRTMC_TRT_INCLUDE_DIR
   NAMES NvInferRuntime.h
   HINTS ${TRITON_TENSORRT_INCLUDE_PATHS} ${CUDAToolkit_INCLUDE_DIRS}
   REQUIRED
 )
 
-# These are cache variables because the SDK's own set(CACHE) calls discard
-# normal variables of the same name (policy CMP0126).
-set(TRTMC_TRT_INCLUDE_DIR ${NVINFER_INCLUDE_DIR} CACHE PATH "" FORCE)
 set(TRTMC_TRT_LIBRARY ${NVINFER_LIBRARY} CACHE FILEPATH "" FORCE)
+# A cache variable, because the SDK's own set(CACHE) call discards a normal
+# variable of the same name (policy CMP0126).
 set(TRTMC_BUILD_FAMILIES ${TRT_MODEL_CONNECT_FAMILIES} CACHE STRING "" FORCE)
-set(TRTMC_BUILD_SERVER OFF CACHE BOOL "" FORCE)
-set(TRTMC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(TRTMC_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(TRTMC_ENABLE_BYOK OFF CACHE BOOL "" FORCE)
+set(TRTMC_BUILD_TESTS OFF)
+set(TRTMC_ENABLE_BYOK OFF)
 
 # EXCLUDE_FROM_ALL leaves out the SDK's command-line tools and install rules.
 FetchContent_Declare(
