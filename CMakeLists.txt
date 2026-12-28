@@ -44,9 +44,9 @@ set(TRITON_REPO_ORGANIZATION "https://github.com/triton-inference-server" CACHE 
 set(TRITON_BACKEND_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/backend repo.")
 set(TRITON_CORE_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/core repo.")
 set(TRITON_COMMON_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/common repo.")
-set(TRITON_THIRD_PARTY_REPO_TAG "main" CACHE STRING "Tag for triton-inference-server/third_party repo.")
 set(TRT_MODEL_CONNECT_REPO_TAG "rel-0.1.1" CACHE STRING "TensorRT Model Connect tag or branch to build the SDK from")
 set(TRT_MODEL_CONNECT_REPO "https://github.com/NVIDIA/TensorRT-Model-Connect.git" CACHE STRING "TensorRT Model Connect repository to build the SDK from")
+set(NLOHMANN_JSON_REPO "https://github.com/nlohmann/json.git" CACHE STRING "nlohmann-json repository to build the SDK against")
 # The model families that implement structured_ranking, text_continuation, or
 # text_generation, the tasks the backend serves: those with a class in
 # families/<family>/runtime that derives from IStructuredRanking,
@@ -284,24 +284,22 @@ if(TRITON_ENABLE_TENSORRT_MULTI_DEVICE)
 endif()
 
 # The SDK's core libraries and TRT_MODEL_CONNECT_FAMILIES are built from
-# TRT_MODEL_CONNECT_REPO_TAG and installed beside the backend library. The SDK
-# loads model families from the directory of libtrtmc_runtime.so.
-include(ExternalProject)
+# TRT_MODEL_CONNECT_REPO_TAG as part of this project and installed beside the
+# backend library. The SDK loads model families from the directory of
+# libtrtmc_runtime.so.
 
-# third_party's nlohmann-json target builds the nlohmann_json that the SDK
-# requires. trtmc-sdk-build below depends on that target and points the SDK's
-# nlohmann_json_DIR at its install under TRITON_THIRD_PARTY_INSTALL_PREFIX.
-set(TRITON_THIRD_PARTY_INSTALL_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/third-party" CACHE STRING "Location of third-party build")
+# The SDK calls find_package(nlohmann_json) while it configures, so the package
+# has to exist by then. OVERRIDE_FIND_PACKAGE points that call at this copy.
+# Keep the tag in step with nlohmann-json in triton-inference-server/third_party.
 FetchContent_Declare(
-  repo-third-party
-  GIT_REPOSITORY ${TRITON_REPO_ORGANIZATION}/third_party.git
-  GIT_TAG ${TRITON_THIRD_PARTY_REPO_TAG}
+  nlohmann_json
+  GIT_REPOSITORY ${NLOHMANN_JSON_REPO}
+  GIT_TAG v3.11.3
+  GIT_SHALLOW ON
+  EXCLUDE_FROM_ALL
+  OVERRIDE_FIND_PACKAGE
 )
-FetchContent_MakeAvailable(repo-third-party)
 
-set(TRTMC_SDK_DIR ${CMAKE_CURRENT_BINARY_DIR}/trtmc-sdk)
-set(TRTMC_C_LIBRARY ${TRTMC_SDK_DIR}/lib/libtrtmc_c.so)
-set(TRTMC_RUNTIME_LIBRARY ${TRTMC_SDK_DIR}/lib/libtrtmc_runtime.so)
 # The SDK builds against the same TensorRT headers and library as the backend.
 # The RHEL manylinux image installs TensorRT into the CUDA toolkit's include directory.
 find_path(NVINFER_INCLUDE_DIR
@@ -309,53 +307,55 @@ find_path(NVINFER_INCLUDE_DIR
   HINTS ${TRITON_TENSORRT_INCLUDE_PATHS} ${CUDAToolkit_INCLUDE_DIRS}
   REQUIRED
 )
-ExternalProject_Add(
-  trtmc-sdk-build
+
+# These are cache variables because the SDK's own set(CACHE) calls discard
+# normal variables of the same name (policy CMP0126).
+set(TRTMC_TRT_INCLUDE_DIR ${NVINFER_INCLUDE_DIR} CACHE PATH "" FORCE)
+set(TRTMC_TRT_LIBRARY ${NVINFER_LIBRARY} CACHE FILEPATH "" FORCE)
+set(TRTMC_BUILD_FAMILIES ${TRT_MODEL_CONNECT_FAMILIES} CACHE STRING "" FORCE)
+set(TRTMC_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+set(TRTMC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(TRTMC_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(TRTMC_ENABLE_BYOK OFF CACHE BOOL "" FORCE)
+
+# EXCLUDE_FROM_ALL leaves out the SDK's command-line tools and install rules.
+FetchContent_Declare(
+  trt-model-connect
   GIT_REPOSITORY ${TRT_MODEL_CONNECT_REPO}
   GIT_TAG ${TRT_MODEL_CONNECT_REPO_TAG}
   GIT_SHALLOW ON
-  BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/trtmc-sdk-build
-  INSTALL_DIR ${TRTMC_SDK_DIR}
-  CMAKE_ARGS
-    -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
-    -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
-    -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
-    -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
-    -DCMAKE_INSTALL_LIBDIR=lib
-    -Dnlohmann_json_DIR=${TRITON_THIRD_PARTY_INSTALL_PREFIX}/nlohmann_json/share/cmake/nlohmann_json
-    -DTRTMC_TRT_INCLUDE_DIR=${NVINFER_INCLUDE_DIR}
-    -DTRTMC_TRT_LIBRARY=${NVINFER_LIBRARY}
-    -DTRTMC_BUILD_SERVER=OFF
-    -DTRTMC_BUILD_TESTS=OFF
-    -DTRTMC_BUILD_EXAMPLES=OFF
-    -DTRTMC_ENABLE_BYOK=OFF
-  # CMAKE_ARGS would split the list at its semicolons.
-  CMAKE_CACHE_ARGS
-    -DTRTMC_BUILD_FAMILIES:STRING=${TRT_MODEL_CONNECT_FAMILIES}
-  INSTALL_BYPRODUCTS ${TRTMC_C_LIBRARY} ${TRTMC_RUNTIME_LIBRARY}
-  DEPENDS nlohmann-json
+  EXCLUDE_FROM_ALL
 )
-# The SDK's install step only adds files, so TRTMC_SDK_DIR is emptied before it
-# runs and then holds only the families this build selected.
-ExternalProject_Add_Step(
-  trtmc-sdk-build clean-install
-  COMMAND ${CMAKE_COMMAND} -E remove_directory <INSTALL_DIR>
-  DEPENDEES build
-  DEPENDERS install
-)
-add_dependencies(triton-tensorrt-backend trtmc-sdk-build)
+FetchContent_MakeAvailable(trt-model-connect)
+
+# The SDK loads its TensorRT backend and the families at runtime, so nothing
+# links them. A family can build more than one library (qwen3_8 adds a TensorRT
+# plugin), so take every shared library its directory defines.
+set(TRTMC_TARGETS trtmc_c trtmc_core trtmc_runtime trtmc_backend_trt)
+foreach(FAMILY IN LISTS TRT_MODEL_CONNECT_FAMILIES)
+  get_property(FAMILY_TARGETS
+    DIRECTORY ${trt-model-connect_SOURCE_DIR}/families/${FAMILY}/runtime
+    PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(FAMILY_TARGET IN LISTS FAMILY_TARGETS)
+    get_target_property(FAMILY_TARGET_TYPE ${FAMILY_TARGET} TYPE)
+    if(FAMILY_TARGET_TYPE STREQUAL "SHARED_LIBRARY")
+      list(APPEND TRTMC_TARGETS ${FAMILY_TARGET})
+    endif()
+  endforeach()
+endforeach()
+add_dependencies(triton-tensorrt-backend ${TRTMC_TARGETS})
+# Link the libraries by path: triton-tensorrt-backend is exported, and CMake
+# rejects an exported target that links targets outside its export set.
+target_include_directories(triton-tensorrt-backend BEFORE PRIVATE
+  $<TARGET_PROPERTY:trtmc_runtime,INTERFACE_INCLUDE_DIRECTORIES>
+  $<TARGET_PROPERTY:trtmc_c,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(triton-tensorrt-backend PRIVATE
+  $<TARGET_LINKER_FILE:trtmc_c> $<TARGET_LINKER_FILE:trtmc_runtime>)
 
 install(
-  DIRECTORY ${TRTMC_SDK_DIR}/lib/
-  DESTINATION ${TRITON_TENSORRT_BACKEND_INSTALLDIR}
-  FILES_MATCHING PATTERN "libtrtmc_*.so*"
+  TARGETS ${TRTMC_TARGETS}
+  LIBRARY DESTINATION ${TRITON_TENSORRT_BACKEND_INSTALLDIR}
 )
-message(STATUS "TensorRT Model Connect: ${TRTMC_C_LIBRARY}")
-# The headers come from the SDK's install tree, so they match the libraries.
-target_include_directories(triton-tensorrt-backend BEFORE PRIVATE
-  ${TRTMC_SDK_DIR}/include)
-target_link_libraries(triton-tensorrt-backend PRIVATE
-  ${TRTMC_C_LIBRARY} ${TRTMC_RUNTIME_LIBRARY})
 
 
 #
